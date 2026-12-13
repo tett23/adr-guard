@@ -68,7 +68,7 @@
 ### サブコマンド
 
 - オプションは、サブコマンドの後ろならどの位置に置いてもよい。同じオプションを2回付けた場合や、受け付けないオプションを付けた場合は引数の誤りとする。
-- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--list|--graph] <path>|list [--status]|proposed [--status]|unimplemented [--status]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed` に `--status` 以外の引数が付いた場合も同じ。
+- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--list|--graph] <path>|list [--status]|proposed [--status]|unimplemented [--status] [--scope <ディレクトリ>]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed` に `--status` 以外の引数が付いた場合も同じ。
 - `adr-guard --version`、`adr-guard -V`（[ADR 0003](adr/0003-version-and-help-options.md)）
   - `adr-guard <Cargo.toml の version>` の1行を標準出力に表示し、終了コード0で終わる。
 - `adr-guard --help`、`adr-guard -h`（[ADR 0003](adr/0003-version-and-help-options.md)）
@@ -113,9 +113,11 @@
   - `--include-committed`（`--fix` と一緒にだけ使える）では、コミット済みのADRも書きかえる。
 - `adr-guard check-status`（[ADR 0012](adr/0012-status-line-and-status-adt.md)）
   - 作業ツリーのすべてのADR（`.md`）のステータス行がちょうど1つあるか、予約した `Status: superseded [` と `Status: superseded-pending [` で始まる行が新形式の構文に従うかを検査し、違反を `check-status: ` に続けて標準エラーに表示する。違反があれば終了コード1、無ければ終了コード0で終わる。
-- `adr-guard unimplemented [--status]`（[ADR 0016](adr/0016-accepted-not-implemented-status.md)）
+- `adr-guard unimplemented [--status] [--scope <ディレクトリ>]`（[ADR 0016](adr/0016-accepted-not-implemented-status.md)、[ADR 0029](adr/0029-scope-unimplemented-adrs.md)）
   - ステータスの行がちょうど1つあり、その状態が AcceptedNotImplemented か SupersededPending（[ADR 0025](adr/0025-extend-canonical-status-amendments.md)）のADRのパスを、1行に1つずつ標準出力に出力し、終了コード0で終わる。
   - `--status` では、`<ステータス><タブ><パス>` の形で出力する。ステータスは元の値のまま。
+  - `--scope <ディレクトリ>` は呼び出し元からの相対パスか絶対パスで指定する。作業ツリー内の指定ディレクトリ以下にある ADR を、パスの構成要素で絞って従来と同じ順に出力する。`--status` と併用できる。
+  - 範囲が存在しない、ディレクトリでない、シンボリックリンクを経由する、または作業ツリーの外にある場合は、対象と理由を標準エラーに出し、標準出力を空にして終了コード 1 とする。`--scope` の値がないか、オプションが重複する場合は終了コード 64 とする。有効な範囲に該当する ADR がない場合は、標準出力を空にして終了コード 0 とする。
 - `adr-guard check-numbers`（[ADR 0018](adr/0018-repair-duplicate-adr-numbers.md)）
   - 作業ツリーの各ADRのディレクトリの直下にある、ファイル名が `<4桁の数字>-` で始まる `.md` のADRについて、同じディレクトリで同じ番号のものが2つ以上あれば重複とする。別のディレクトリの同じ番号は重複としない。
   - 重複ごとに `check-numbers: <ディレクトリ>: ADR <番号> が重複しています: <ファイル名>, <ファイル名>` を標準エラーに表示し、`adr-guard renumber で修復できます。` を表示して終了コード1で終わる。重複が無ければ終了コード0。pre-commit hookでは検査しない。
