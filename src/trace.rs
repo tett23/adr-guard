@@ -1,6 +1,6 @@
-//! ADRのステータスにある修正を順方向と逆方向にたどる（ADR 0023、0030）。
+//! ADRのステータスにある修正をたどり、関連するADRを一覧する（ADR 0023、0030、0031）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -10,6 +10,8 @@ use crate::status::{self, Change, Kind, Status, Target};
 #[derive(Clone)]
 struct Edge {
     source: String,
+    /// 同じ元のADR内での変更と修正先の出現順。
+    index: usize,
     part: Option<String>,
     /// 修正先。注記の種類では None（ADR 0025）
     target: Option<String>,
@@ -35,6 +37,31 @@ struct Frame {
     later_siblings: Vec<bool>,
 }
 
+struct Document {
+    state: &'static str,
+    edges: Vec<Edge>,
+}
+
+struct Index<'a> {
+    documents: HashMap<&'a str, Document>,
+    incoming: HashMap<String, Vec<(&'a str, usize)>>,
+}
+
+impl Index<'_> {
+    fn edges_at(&self, path: &str, reverse: bool) -> Vec<Edge> {
+        if reverse {
+            return self
+                .incoming
+                .get(path)
+                .into_iter()
+                .flatten()
+                .map(|&(source, index)| self.documents[source].edges[index].clone())
+                .collect();
+        }
+        self.documents[path].edges.clone()
+    }
+}
+
 fn checked_file(root: &Path, path: &str) -> Result<PathBuf, String> {
     let mut file = root.to_path_buf();
     for component in Path::new(path).components() {
@@ -48,7 +75,7 @@ fn checked_file(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn edges(root: &Path, path: &str, adrs: &[String]) -> Result<Vec<Edge>, String> {
+fn read_document(root: &Path, path: &str, adrs: &[String]) -> Result<Document, String> {
     let file = checked_file(root, path)?;
     let content = std::fs::read_to_string(file)
         .map_err(|error| format!("{path}: 読み込みに失敗しました: {error}"))?;
@@ -60,13 +87,24 @@ fn edges(root: &Path, path: &str, adrs: &[String]) -> Result<Vec<Edge>, String> 
         status::parse_canonical_line(&format!("Status: {}", line.raw))
             .map_err(|error| format!("{path}: {error}"))?;
     }
+    let state = match &line.status {
+        Status::Proposed => "proposed",
+        Status::Accepted => "accepted",
+        Status::AcceptedNotImplemented => "accepted-pending",
+        Status::Superseded(_) => "superseded",
+        Status::SupersededPending(_) => "superseded-pending",
+        Status::Rejected => "rejected",
+        Status::Discarded => "discarded",
+        Status::Deprecated => "deprecated",
+        Status::Unknown => "unknown",
+    };
     let changes = match line.status {
         Status::Superseded(changes) | Status::SupersededPending(changes) if canonical => changes,
         Status::Superseded(_) => revisions::resolve_legacy(path, line.raw, adrs)
             .map_err(|error| format!("{path}: {error}"))?,
         _ => Vec::<Change>::new(),
     };
-    changes
+    let edges = changes
         .into_iter()
         .flat_map(|change| {
             let targets: Vec<Option<String>> = if change.by.is_empty() {
@@ -74,13 +112,23 @@ fn edges(root: &Path, path: &str, adrs: &[String]) -> Result<Vec<Edge>, String> 
             } else {
                 change.by.iter().cloned().map(Some).collect()
             };
-            targets.into_iter().map(move |target| Edge {
-                source: path.to_owned(),
-                part: change.part.clone(),
-                target,
-                kind: change.kind,
-                note: change.note.clone(),
+            targets.into_iter().map(move |target| {
+                (
+                    target,
+                    change.part.clone(),
+                    change.kind,
+                    change.note.clone(),
+                )
             })
+        })
+        .enumerate()
+        .map(|(index, (target, part, kind, note))| Edge {
+            source: path.to_owned(),
+            index,
+            part,
+            target,
+            kind,
+            note,
         })
         .map(|edge| match edge.local_target() {
             Some(next) if !adrs.iter().any(|adr| adr == next) => {
@@ -88,20 +136,30 @@ fn edges(root: &Path, path: &str, adrs: &[String]) -> Result<Vec<Edge>, String> 
             }
             _ => Ok(edge),
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Document { state, edges })
 }
 
 /// リポジトリ相対パスの昇順で各ADRを読み、修正先ごとに参照元を集める。
-fn reverse_index(root: &Path, adrs: &[String]) -> Result<HashMap<String, Vec<Edge>>, String> {
-    let mut incoming = HashMap::<String, Vec<Edge>>::new();
+fn index<'a>(root: &Path, adrs: &'a [String]) -> Result<Index<'a>, String> {
+    let mut index = Index {
+        documents: HashMap::new(),
+        incoming: HashMap::new(),
+    };
     for path in adrs {
-        for edge in edges(root, path, adrs)? {
+        let document = read_document(root, path, adrs)?;
+        for edge in &document.edges {
             if let Some(target) = edge.local_target() {
-                incoming.entry(target.to_owned()).or_default().push(edge);
+                index
+                    .incoming
+                    .entry(target.to_owned())
+                    .or_default()
+                    .push((path.as_str(), edge.index));
             }
         }
+        index.documents.insert(path.as_str(), document);
     }
-    Ok(incoming)
+    Ok(index)
 }
 
 fn escape(value: &str) -> String {
@@ -112,17 +170,20 @@ fn escape(value: &str) -> String {
         .replace('\n', "\\n")
 }
 
-fn render(
+struct Step<'a> {
+    edge: &'a Edge,
+    destination: Option<&'a str>,
+    later_siblings: &'a [bool],
+    last: bool,
+    already_seen: bool,
+}
+
+fn walk(
     start: &str,
-    graph: bool,
     reverse: bool,
     edges_at: impl Fn(&str) -> Result<Vec<Edge>, String>,
-) -> Result<String, String> {
-    let mut output = if graph {
-        format!("{}\n", escape(start))
-    } else {
-        format!("root\t\t{}\t\t\t\n", escape(start))
-    };
+    mut visit: impl FnMut(Step<'_>),
+) -> Result<HashSet<String>, String> {
     let mut seen = HashSet::from([start.to_owned()]);
     let mut ancestors = seen.clone();
     let mut stack = vec![Frame {
@@ -150,13 +211,52 @@ fn render(
             return Err(format!("{}: {next} への参照が循環しています", frame.path));
         }
         let already_seen = next.as_ref().is_some_and(|next| !seen.insert(next.clone()));
+        visit(Step {
+            edge,
+            destination,
+            later_siblings: &frame.later_siblings,
+            last,
+            already_seen,
+        });
+        if let Some(next_path) = next.filter(|_| !already_seen) {
+            let mut later_siblings = frame.later_siblings.clone();
+            later_siblings.push(!last);
+            ancestors.insert(next_path.clone());
+            stack.push(Frame {
+                edges: edges_at(&next_path)?,
+                path: next_path,
+                next: 0,
+                later_siblings,
+            });
+        }
+    }
+    Ok(seen)
+}
+
+fn render(
+    start: &str,
+    graph: bool,
+    reverse: bool,
+    edges_at: impl Fn(&str) -> Result<Vec<Edge>, String>,
+) -> Result<String, String> {
+    let mut output = if graph {
+        format!("{}\n", escape(start))
+    } else {
+        format!("root\t\t{}\t\t\t\n", escape(start))
+    };
+    walk(start, reverse, edges_at, |step| {
+        let edge = step.edge;
         if graph {
-            for later in &frame.later_siblings {
+            for later in step.later_siblings {
                 output.push_str(if *later { "│   " } else { "    " });
             }
-            output.push_str(if last { "└── " } else { "├── " });
+            output.push_str(if step.last {
+                "└── "
+            } else {
+                "├── "
+            });
             output.push_str(&escape(edge.part.as_deref().unwrap_or("(範囲指定なし)")));
-            match (destination, edge.kind, &edge.note) {
+            match (step.destination, edge.kind, &edge.note) {
                 (None, _, note) => {
                     output.push_str(": ");
                     output.push_str(&escape(note.as_deref().unwrap_or_default()));
@@ -172,7 +272,7 @@ fn render(
                     }
                 }
             }
-            if already_seen {
+            if step.already_seen {
                 output.push_str(" [表示済み]");
             }
             output.push('\n');
@@ -186,29 +286,80 @@ fn render(
                 escape(edge.note.as_deref().unwrap_or("")),
             ));
         }
-        if let Some(next_path) = next.filter(|_| !already_seen) {
-            let mut later_siblings = frame.later_siblings.clone();
-            later_siblings.push(!last);
-            ancestors.insert(next_path.clone());
-            stack.push(Frame {
-                edges: edges_at(&next_path)?,
-                path: next_path,
-                next: 0,
-                later_siblings,
-            });
+    })?;
+    Ok(output)
+}
+
+fn context_row(output: &mut String, fields: [&str; 7]) {
+    output.push_str(&fields.map(escape).join("\t"));
+    output.push('\n');
+}
+
+fn context(root: &Path, start: &str, adrs: &[String]) -> Result<String, String> {
+    let index = index(root, adrs)?;
+    let mut changes = BTreeSet::new();
+    let mut record = |step: Step<'_>| {
+        changes.insert((step.edge.source.clone(), step.edge.index));
+    };
+    let forward = walk(
+        start,
+        false,
+        |path| Ok(index.edges_at(path, false)),
+        &mut record,
+    )?;
+    let reverse = walk(
+        start,
+        true,
+        |path| Ok(index.edges_at(path, true)),
+        &mut record,
+    )?;
+    let paths: BTreeSet<_> = forward.into_iter().chain(reverse).collect();
+
+    let mut output = String::new();
+    context_row(
+        &mut output,
+        ["root", start, index.documents[start].state, "", "", "", ""],
+    );
+    for path in &paths {
+        let document = &index.documents[path.as_str()];
+        if path != start {
+            context_row(&mut output, ["adr", path, document.state, "", "", "", ""]);
         }
+        for edge in &document.edges {
+            if edge.local_target().is_none() {
+                changes.insert((edge.source.clone(), edge.index));
+            }
+        }
+    }
+    for (source, position) in changes {
+        let edge = &index.documents[source.as_str()].edges[position];
+        context_row(
+            &mut output,
+            [
+                "edge",
+                &source,
+                "",
+                edge.target.as_deref().unwrap_or(""),
+                edge.part.as_deref().unwrap_or(""),
+                edge.kind.name(),
+                edge.note.as_deref().unwrap_or(""),
+            ],
+        );
     }
     Ok(output)
 }
 
-/// 作業ツリーにあるADRの修正関係を表示する。
-pub fn run(path: &str, graph: bool, reverse: bool) -> ExitCode {
+fn run_from_adr(
+    command: &str,
+    path: &str,
+    render: impl FnOnce(&Path, &str, &[String]) -> Result<String, String>,
+) -> ExitCode {
     let Some((root, adrs)) = crate::adr_files() else {
-        eprintln!("trace: ADRを列挙できませんでした");
+        eprintln!("{command}: ADRを列挙できませんでした");
         return ExitCode::FAILURE;
     };
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        eprintln!("trace: {path}: シンボリックリンクをたどれません");
+        eprintln!("{command}: {path}: シンボリックリンクをたどれません");
         return ExitCode::FAILURE;
     }
     let absolute = Path::new(path).canonicalize();
@@ -217,30 +368,40 @@ pub fn run(path: &str, graph: bool, reverse: bool) -> ExitCode {
         .ok()
         .and_then(|path| path.strip_prefix(&root).ok());
     let Some(relative) = relative.and_then(|path| path.to_str()) else {
-        eprintln!("trace: {path}: ADRのパスを解決できませんでした");
+        eprintln!("{command}: {path}: ADRのパスを解決できませんでした");
         return ExitCode::FAILURE;
     };
     if !adrs.iter().any(|adr| adr == relative) {
-        eprintln!("trace: {path}: ADRの一覧にありません");
+        eprintln!("{command}: {path}: ADRの一覧にありません");
         return ExitCode::FAILURE;
     }
-    let result = if reverse {
-        reverse_index(&root, &adrs).and_then(|incoming| {
-            render(relative, graph, true, |path| {
-                Ok(incoming.get(path).cloned().unwrap_or_default())
-            })
-        })
-    } else {
-        render(relative, graph, false, |path| edges(&root, path, &adrs))
-    };
-    match result {
+    match render(&root, relative, &adrs) {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("trace: {error}");
+            eprintln!("{command}: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// 作業ツリーにあるADRの修正関係を表示する。
+pub fn run(path: &str, graph: bool, reverse: bool) -> ExitCode {
+    run_from_adr("trace", path, |root, start, adrs| {
+        if reverse {
+            let index = index(root, adrs)?;
+            render(start, graph, true, |path| Ok(index.edges_at(path, true)))
+        } else {
+            render(start, graph, false, |path| {
+                read_document(root, path, adrs).map(|document| document.edges)
+            })
+        }
+    })
+}
+
+/// 起点と前後の修正関係を7列のTSVで表示する。
+pub fn run_context(path: &str) -> ExitCode {
+    run_from_adr("context", path, context)
 }

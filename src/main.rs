@@ -8,6 +8,7 @@
 //! - `adr-guard check-range [--allow-status] [--allow-links] <base> <head>`: CIで、範囲内の各コミットを検査する。
 //! - `adr-guard list [--status]`、`adr-guard proposed [--status]`: ADRと、ステータスが提案のADRを一覧する（ADR 0005、0006、0007）。
 //! - `adr-guard unimplemented [--status] [--scope <ディレクトリ>]`: 採択して実装を待つADRを一覧する（ADR 0016、0025、0029）。
+//! - `adr-guard context <path>`: ADRの前後の修正関係を一覧する（ADR 0031）。
 //! - `adr-guard check-numbers`、`adr-guard renumber [--dry-run]`: ADRの番号の重複を検査・修復する（ADR 0018）。
 //! - `adr-guard links [--fix [--include-committed]]`: リンクの無いADRの参照を検査・修正する（ADR 0009）。
 //! - `adr-guard check-status`: ADRのステータスの行（`ステータス:` か `Status:`）がちょうど1つあるか検査する（ADR 0012）。
@@ -34,7 +35,7 @@ const ALLOW_ENV: &str = "ADR_GUARD_ALLOW";
 const ADVICE: &str = "仕様を変更する場合は、新しいADRを作成してください。";
 const RECORD_ADVICE: &str = "記録を直す場合は、新しい記録を作成してください。";
 const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミット済みのADRは --fix --include-committed で修正し、検査に --allow-links を付けてコミットしてください。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|list [--status]|proposed [--status]|unimplemented [--status] [--scope <ディレクトリ>]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status]|proposed [--status]|unimplemented [--status] [--scope <ディレクトリ>]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -123,6 +124,11 @@ ADRとステータス:
     6列のTSVを出力する。--graph は変更部分と修正先を枝線で表示する。URL の修正先と注記はたどらない。
     --reverse  指定ADRから、それを修正先とする元のADRへさかのぼる。
     参照切れや循環は終了コード1で報告する。逆引き用の索引を作れない場合も終了コード1にする。
+
+  context <パス>  指定ADRと、その前後の変更に関係するADRを7列のTSVで表示する。
+    列は種別、パス、ステータス、修正先、部分名、変更の種類、注記。状態は正規化した値を出す。
+    順方向と逆方向を起点から別々にたどる。関連ADRの注記と外部URLへの変更も出す。
+    終了コード: 0 成功、1 起点・索引・到達範囲のエラー、64 引数の誤り
 
   adr-guard list [--status]
     作業ツリーにあるADR（未コミットのものも含む）のパスを、1行に1つずつ標準出力に出力する。
@@ -245,6 +251,9 @@ enum Subcommand<'a> {
         graph: bool,
         reverse: bool,
     },
+    Context {
+        path: &'a str,
+    },
     PreCommit {
         allow: Allow,
     },
@@ -334,6 +343,7 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
             graph: has("--graph"),
             reverse: has("--reverse"),
         }),
+        ("context", [path]) => Some(Subcommand::Context { path }),
         ("pre-commit", []) => Some(Subcommand::PreCommit { allow }),
         ("claude-hook", []) => Some(Subcommand::ClaudeHook { allow }),
         ("codex-hook", []) => Some(Subcommand::CodexHook { allow }),
@@ -367,6 +377,7 @@ fn main() -> ExitCode {
             graph,
             reverse,
         }) => trace::run(path, graph, reverse),
+        Some(Subcommand::Context { path }) => trace::run_context(path),
         Some(Subcommand::PreCommit { allow }) => pre_commit(allow),
         Some(Subcommand::ClaudeHook { allow }) => claude_hook(allow),
         Some(Subcommand::CodexHook { allow }) => codex_hook(allow),

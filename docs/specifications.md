@@ -68,7 +68,7 @@
 ### サブコマンド
 
 - オプションは、サブコマンドの後ろならどの位置に置いてもよい。同じオプションを2回付けた場合や、受け付けないオプションを付けた場合は引数の誤りとする。
-- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|list [--status]|proposed [--status]|unimplemented [--status] [--scope <ディレクトリ>]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed` に `--status` 以外の引数が付いた場合も同じ。
+- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status]|proposed [--status]|unimplemented [--status] [--scope <ディレクトリ>]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed` に `--status` 以外の引数が付いた場合も同じ。
 - `adr-guard --version`、`adr-guard -V`（[ADR 0003](adr/0003-version-and-help-options.md)）
   - `adr-guard <Cargo.toml の version>` の1行を標準出力に表示し、終了コード0で終わる。
 - `adr-guard --help`、`adr-guard -h`（[ADR 0003](adr/0003-version-and-help-options.md)）
@@ -103,6 +103,12 @@
   - `--reverse` は起点を修正先とするADRへさかのぼる（[ADR 0030](adr/0030-trace-amendments-in-reverse.md)）。`--list` と `--graph` のどちらとも併用できる。ローカルの置換・補足を、参照元のルートからの相対パスの昇順で深さ優先にたどる。同じ参照元と修正先の間の辺は、ステータス行に現れる順で出力する。合流先は一度だけ展開する。
   - 逆引きのTSVでも第2列は元のパス、第3列は修正先とする。`--graph` では逆にたどった辺を `部分名 <- 元のADR` と表示し、補足、注記、合流先の表示は順方向に従う。
   - 逆引きは作業ツリー全体のステータス行から索引を作る。読み込み、構文、ローカルの修正先の解決に失敗した場合は標準出力を空にして終了コード1にする。循環を調べる範囲は起点から逆向きに到達した部分に限る。
+- `adr-guard context <path>`（[ADR 0031](adr/0031-list-implementation-context.md)）
+  - パスは `trace` と同じ規則で解決する。起点から順方向と逆方向を別々にたどり、到達したローカルADRと変更を出す。逆方向で見つけたADRを起点とする順方向の探索は行わない。一覧に載るADRの注記と外部URLへの変更を含める。外部URLは取得しない。
+  - ヘッダーなしの7列TSVで、種別、リポジトリ相対パス、正規化したステータス、修正先、部分名、変更の種類、注記を順に出す。フィールドのエスケープとLFのレコード末尾は `trace --list` と同じである。
+  - 最初に起点の `root` 行を出し、ほかのローカルADRの `adr` 行をパスの昇順で続ける。いずれも第4列以降は空欄である。ステータスは既存の新形式の小文字の値を使い、旧形式の未知の値は `unknown` とする。
+  - その後に `edge` 行を、変更を記録した元のパス、変更の出現順、修正先の出現順で出す。第3列は空欄である。注記だけの変更は修正先を空欄にする。同じローカルADRや同じ位置の辺は到達経路にかかわらず一度だけ出す。
+  - 検査に成功すると終了コード0を返す。索引を作れなかった場合、各方向の到達範囲に循環がある場合、起点が対象外の場合は理由を標準エラーに出し、標準出力を空にして終了コード1を返す。引数の誤りは終了コード64とする。
 - `adr-guard list [--status]`（[ADR 0005](adr/0005-list-and-proposed-subcommands.md)、[0007](adr/0007-list-status-option.md)）
   - 作業ツリーにあるすべてのADRのパスを、1行に1つずつ標準出力に出力し、終了コード0で終わる。
   - `--status` では、`<ステータス><タブ><パス>` の形で出力する。ステータスは元の値のまま。ステータスの行が無いか2つ以上あるADRはステータスを空にする（行はタブで始まる）。
