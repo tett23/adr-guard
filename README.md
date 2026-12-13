@@ -34,7 +34,7 @@ adr-guard は、この規則をgitのpre-commit hook、Claude CodeとCodexのhoo
 | `adr-guard claude-hook [--allow-status]` | Claude CodeのPreToolUse hookとして、Write・Edit・MultiEditによるコミット済みADRの変更を拒否する |
 | `adr-guard codex-hook [--allow-status]` | CodexのPreToolUse hookとして、`apply_patch` のパッチ（シェルから当てるものも含む）によるコミット済みADRの変更・削除・移動を拒否する |
 | `adr-guard check-range <base> <head> [--allow-status] [--allow-links]` | `<base>..<head>` のマージ以外の各コミットを、親コミットとの差分で検査する。`<base>` が無いコミットならルートコミットから検査する |
-| `adr-guard trace <パス>` | 修正先を深さ優先にたどる。既定の `--list` は6列のTSV（種別、元のパス、修正先、部分名、変更の種類、注記）、`--graph` は変更部分と修正先を枝線で表示する |
+| `adr-guard trace [--reverse] <パス>` | 修正先を深さ優先にたどる。`--reverse` では元のADRにさかのぼる。既定の `--list` は6列のTSV（種別、元のパス、修正先、部分名、変更の種類、注記）、`--graph` は変更部分とたどる先を枝線で表示する |
 | `adr-guard list [--status]` | 作業ツリーにあるADR（未コミットのものも含む）のパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する（ステータスの行が無ければステータスは空） |
 | `adr-guard proposed [--status]` | ステータスが提案（`提案…` か `Proposed`）のADRのパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する |
 | `adr-guard unimplemented [--status] [--scope <ディレクトリ>]` | ステータスが `accepted-pending`、`superseded-pending`、または `採択（未実装）`（か `Accepted (not implemented)`）の、採択されたがまだ実装されていないADRのパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する。`--scope` は指定ディレクトリ以下に絞る。作業ツリー外、存在しないディレクトリ、通常ファイル、シンボリックリンク経由の指定は終了コード 1。オプションの値の欠落や重複は 64（[ADR 0029](docs/adr/0029-scope-unimplemented-adrs.md)） |
@@ -194,6 +194,16 @@ v0.4.0 以前から上げる場合は、pre-commit hook、Claude Codeのhook（`
 ```sh
 adr-guard trace docs/adr/0001-standalone-adr-guard.md | awk -F '\t' '$1 == "edge" {print $3}'
 ```
+
+修正用ADRから、変更を受けた元のADRを調べるには `--reverse` を使う。
+TSVの列の意味は同じなので、逆引きでは `edge` の第2列で元のパスを取得できる。
+
+```sh
+adr-guard trace --reverse --graph docs/adr/0002-module-adr-directories.md
+```
+
+逆引き用の索引を作れない場合は、原因を標準エラーに表示して終了コード1にする。
+逆引きの規則は [ADR 0030](docs/adr/0030-trace-amendments-in-reverse.md) に記録した。
 
 ### ステータスの行が無いADRがある場合
 
