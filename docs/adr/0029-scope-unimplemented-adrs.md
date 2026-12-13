@@ -1,6 +1,6 @@
 # ADR 0029: 実装待ちの ADR をディレクトリで絞る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
