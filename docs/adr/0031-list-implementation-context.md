@@ -1,6 +1,6 @@
 # ADR 0031: 対象 ADR と変更関係をまとめて一覧する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

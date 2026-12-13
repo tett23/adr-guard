@@ -35,6 +35,7 @@ adr-guard は、この規則をgitのpre-commit hook、Claude CodeとCodexのhoo
 | `adr-guard codex-hook [--allow-status]` | CodexのPreToolUse hookとして、`apply_patch` のパッチ（シェルから当てるものも含む）によるコミット済みADRの変更・削除・移動を拒否する |
 | `adr-guard check-range <base> <head> [--allow-status] [--allow-links]` | `<base>..<head>` のマージ以外の各コミットを、親コミットとの差分で検査する。`<base>` が無いコミットならルートコミットから検査する |
 | `adr-guard trace [--reverse] <パス>` | 修正先を深さ優先にたどる。`--reverse` では元のADRにさかのぼる。既定の `--list` は6列のTSV（種別、元のパス、修正先、部分名、変更の種類、注記）、`--graph` は変更部分とたどる先を枝線で表示する |
+| `adr-guard context <パス>` | 起点から順方向と逆方向を別々にたどり、関係するADRと変更を7列のTSV（種別、パス、正規化した状態、修正先、部分名、変更の種類、注記）で返す。関連ADRの注記と外部URLへの変更も含む。終了コードは成功が0、索引・循環・起点のエラーが1、引数の誤りが64 |
 | `adr-guard list [--status]` | 作業ツリーにあるADR（未コミットのものも含む）のパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する（ステータスの行が無ければステータスは空） |
 | `adr-guard proposed [--status]` | ステータスが提案（`提案…` か `Proposed`）のADRのパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する |
 | `adr-guard unimplemented [--status] [--scope <ディレクトリ>]` | ステータスが `accepted-pending`、`superseded-pending`、または `採択（未実装）`（か `Accepted (not implemented)`）の、採択されたがまだ実装されていないADRのパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する。`--scope` は指定ディレクトリ以下に絞る。作業ツリー外、存在しないディレクトリ、通常ファイル、シンボリックリンク経由の指定は終了コード 1。オプションの値の欠落や重複は 64（[ADR 0029](docs/adr/0029-scope-unimplemented-adrs.md)） |
