@@ -514,3 +514,45 @@ fn adr0030_a2_help_explains_reverse() {
     assert!(help.contains("trace [--reverse] [--list|--graph] <path>"));
     assert!(help.contains("--reverse  指定ADRから、それを修正先とする元のADRへさかのぼる。"));
 }
+
+fn assert_reachable_cycle_excluding_root_is_atomic(reverse: bool) {
+    let dir = repo();
+    let root = dir.path();
+    write(
+        root,
+        "docs/adr/0001-a.md",
+        r#"Status: superseded [{"part":null,"by":["docs/adr/0002-b.md"]}]"#,
+    );
+    write(
+        root,
+        "docs/adr/0002-b.md",
+        r#"Status: superseded [{"part":null,"by":["docs/adr/0003-c.md"]}]"#,
+    );
+    write(
+        root,
+        "docs/adr/0003-c.md",
+        r#"Status: superseded [{"part":null,"by":["docs/adr/0002-b.md","docs/adr/0004-d.md"]}]"#,
+    );
+    write(root, "docs/adr/0004-d.md", "Status: accepted");
+
+    for format in ["--list", "--graph"] {
+        let output = if reverse {
+            trace(root, &[format, "--reverse", "docs/adr/0004-d.md"])
+        } else {
+            trace(root, &[format, "docs/adr/0001-a.md"])
+        };
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("循環"));
+    }
+}
+
+#[test]
+fn adr0023_i3_forward_reachable_cycle_excluding_root_is_atomic() {
+    assert_reachable_cycle_excluding_root_is_atomic(false);
+}
+
+#[test]
+fn adr0030_i2_reverse_reachable_cycle_excluding_root_is_atomic() {
+    assert_reachable_cycle_excluding_root_is_atomic(true);
+}

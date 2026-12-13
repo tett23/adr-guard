@@ -189,6 +189,7 @@ fn render(
         if let Some(next_path) = next.filter(|_| !already_seen) {
             let mut later_siblings = frame.later_siblings.clone();
             later_siblings.push(!last);
+            ancestors.insert(next_path.clone());
             stack.push(Frame {
                 edges: edges_at(&next_path)?,
                 path: next_path,
