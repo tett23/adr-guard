@@ -7,7 +7,7 @@
 //! - `adr-guard codex-hook [--allow-status]`: CodexのPreToolUse hookとして、apply_patchのパッチを検査する（ADR 0021）。
 //! - `adr-guard check-range [--allow-status] [--allow-links] <base> <head>`: CIで、範囲内の各コミットを検査する。
 //! - `adr-guard list [--status]`、`adr-guard proposed [--status]`: ADRと、ステータスが提案のADRを一覧する（ADR 0005、0006、0007）。
-//! - `adr-guard unimplemented [--status]`: 採択して実装を待つADRを一覧する（ADR 0016、0025）。
+//! - `adr-guard unimplemented [--status] [--scope <ディレクトリ>]`: 採択して実装を待つADRを一覧する（ADR 0016、0025、0029）。
 //! - `adr-guard check-numbers`、`adr-guard renumber [--dry-run]`: ADRの番号の重複を検査・修復する（ADR 0018）。
 //! - `adr-guard links [--fix [--include-committed]]`: リンクの無いADRの参照を検査・修正する（ADR 0009）。
 //! - `adr-guard check-status`: ADRのステータスの行（`ステータス:` か `Status:`）がちょうど1つあるか検査する（ADR 0012）。
@@ -34,7 +34,7 @@ const ALLOW_ENV: &str = "ADR_GUARD_ALLOW";
 const ADVICE: &str = "仕様を変更する場合は、新しいADRを作成してください。";
 const RECORD_ADVICE: &str = "記録を直す場合は、新しい記録を作成してください。";
 const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミット済みのADRは --fix --include-committed で修正し、検査に --allow-links を付けてコミットしてください。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--list|--graph] <path>|list [--status]|proposed [--status]|unimplemented [--status]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--list|--graph] <path>|list [--status]|proposed [--status]|unimplemented [--status] [--scope <ディレクトリ>]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -134,13 +134,14 @@ ADRとステータス:
     --status  「<ステータス><タブ><パス>」の形で出力する。
     終了コード: 0 成功（該当なしでも0）、1 gitのリポジトリの外など
 
-  adr-guard unimplemented [--status]
+  adr-guard unimplemented [--status] [--scope <ディレクトリ>]
     ステータスが AcceptedNotImplemented（「accepted-pending」「採択（未実装）…」「Accepted (not implemented)」）か
     SupersededPending（「superseded-pending [...]」）のADRのパスを、
     1行に1つずつ標準出力に出力する。採択されたがまだ実装されていないADRを探し、実装するのに使う。
     実装したら、ステータスの行を「採択」に書きかえる（--allow-status で許可される）。
     --status  「<ステータス><タブ><パス>」の形で出力する。
-    終了コード: 0 成功（該当なしでも0）、1 gitのリポジトリの外など
+    --scope <ディレクトリ>  指定ディレクトリ以下の実装待ちADRだけを一覧する。
+    終了コード: 0 成功（該当なしでも0）、1 指定した範囲を使えない、gitのリポジトリの外など、64 引数の誤り
 
   adr-guard links [--fix [--include-committed]]
     作業ツリーの .md のファイルにある、リンクの無いADRの参照を「<パス>:<行>: ...」の形で標準エラーに表示する。
@@ -264,6 +265,7 @@ enum Subcommand<'a> {
     },
     Unimplemented {
         status: bool,
+        scope: Option<&'a str>,
     },
     Links {
         fix: bool,
@@ -278,9 +280,29 @@ enum Subcommand<'a> {
     Help,
 }
 
+/// 値を取る `--scope` と `--status` はどちらの順でも受け入れる（ADR 0029）。
+fn parse_unimplemented_args(args: &[String]) -> Option<Subcommand<'_>> {
+    let mut status = false;
+    let mut scope = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--status" if !status => status = true,
+            "--scope" if scope.is_none() => {
+                scope = Some(args.next().filter(|path| !path.starts_with("--"))?);
+            }
+            _ => return None,
+        }
+    }
+    Some(Subcommand::Unimplemented { status, scope })
+}
+
 /// 引数を解釈する。誤りがあればNone。オプション（`--` で始まるもの）はサブコマンドの後ろのどこにあってもよい。
 fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
     let (command, rest) = args.split_first()?;
+    if command == "unimplemented" {
+        return parse_unimplemented_args(rest);
+    }
     let (options, positional): (Vec<&str>, Vec<&str>) = rest
         .iter()
         .map(String::as_str)
@@ -290,7 +312,7 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         "trace" => &["--graph", "--list"],
         "renumber" => &["--dry-run"],
         "claude-hook" | "codex-hook" => &["--allow-status"],
-        "list" | "proposed" | "unimplemented" => &["--status"],
+        "list" | "proposed" => &["--status"],
         "links" => &["--fix", "--include-committed"],
         _ => &[],
     };
@@ -314,9 +336,6 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         ("codex-hook", []) => Some(Subcommand::CodexHook { allow }),
         ("check-range", [base, head]) => Some(Subcommand::CheckRange { base, head, allow }),
         ("list", []) => Some(Subcommand::List {
-            status: has("--status"),
-        }),
-        ("unimplemented", []) => Some(Subcommand::Unimplemented {
             status: has("--status"),
         }),
         ("proposed", []) => Some(Subcommand::Proposed {
@@ -347,7 +366,7 @@ fn main() -> ExitCode {
         Some(Subcommand::CheckRange { base, head, allow }) => check_range(base, head, allow),
         Some(Subcommand::List { status }) => list(status),
         Some(Subcommand::Proposed { status }) => proposed(status),
-        Some(Subcommand::Unimplemented { status }) => unimplemented(status),
+        Some(Subcommand::Unimplemented { status, scope }) => unimplemented(status, scope),
         Some(Subcommand::Links {
             fix,
             include_committed,
@@ -934,40 +953,87 @@ fn print_lines(lines: impl Iterator<Item = String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// 呼び出し元を基準に、作業ツリー内のシンボリックリンクを経由しない範囲を求める（ADR 0029）。
+fn scoped_directory(root: &Path, scope: &str) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(scope)
+        .map_err(|error| format!("ディレクトリを解決できませんでした: {error}"))?;
+    let mut path = PathBuf::new();
+    for component in absolute.components() {
+        path.push(component);
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
+        let metadata = std::fs::symlink_metadata(&path)
+            .map_err(|error| format!("ディレクトリを解決できませんでした: {error}"))?;
+        if metadata.file_type().is_symlink() {
+            return Err("シンボリックリンクをたどれません".into());
+        }
+        if !metadata.is_dir() {
+            return Err("ディレクトリではありません".into());
+        }
+    }
+    let path = absolute
+        .canonicalize()
+        .map_err(|error| format!("ディレクトリを解決できませんでした: {error}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("作業ツリーを解決できませんでした: {error}"))?;
+    path.strip_prefix(&root)
+        .map(Path::to_path_buf)
+        .map_err(|_| "作業ツリーの外にあります".into())
+}
+
 /// `include` を満たすステータスのADRを出力する。`with_status` なら `<ステータス><タブ><パス>`、
 /// そうでなければパスだけを出力する。ステータスの行が無いか2つ以上あれば、ステータスを空にする
 /// （ADR 0007、0012）。
 fn print_adrs(
     command: &str,
     with_status: bool,
+    scope: Option<&str>,
     include: impl Fn(Option<&status::StatusLine>) -> bool,
 ) -> ExitCode {
     let Some((root, paths)) = adr_files() else {
         eprintln!("{command}: ADRを列挙できませんでした");
         return ExitCode::FAILURE;
     };
-    print_lines(paths.into_iter().filter_map(|path| {
-        let content = std::fs::read(root.join(&path))
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        let line = status::status(&content);
-        include(line.as_ref()).then(|| {
-            if with_status {
-                format!("{}\t{path}", line.as_ref().map_or("", |line| line.raw))
-            } else {
-                path
-            }
-        })
-    }))
+    let directory = match scope.map(|path| scoped_directory(&root, path)).transpose() {
+        Ok(directory) => directory,
+        Err(error) => {
+            eprintln!("{command}: {}: {error}", scope.unwrap_or_default());
+            return ExitCode::FAILURE;
+        }
+    };
+    print_lines(
+        paths
+            .into_iter()
+            .filter(|path| {
+                directory
+                    .as_ref()
+                    .is_none_or(|directory| Path::new(path).starts_with(directory))
+            })
+            .filter_map(|path| {
+                let content = std::fs::read(root.join(&path))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let line = status::status(&content);
+                include(line.as_ref()).then(|| {
+                    if with_status {
+                        format!("{}\t{path}", line.as_ref().map_or("", |line| line.raw))
+                    } else {
+                        path
+                    }
+                })
+            }),
+    )
 }
 
 fn list(with_status: bool) -> ExitCode {
-    print_adrs("list", with_status, |_| true)
+    print_adrs("list", with_status, None, |_| true)
 }
 
-/// `adr-guard unimplemented [--status]`：ステータスが `採択（未実装）` のADRを一覧する（ADR 0016）。
-fn unimplemented(with_status: bool) -> ExitCode {
-    print_adrs("unimplemented", with_status, |line| {
+/// 実装待ちのADRを、必要なら指定のディレクトリ以下から一覧する（ADR 0016、0025、0029）。
+fn unimplemented(with_status: bool, scope: Option<&str>) -> ExitCode {
+    print_adrs("unimplemented", with_status, scope, |line| {
         line.is_some_and(|line| {
             matches!(
                 line.status,
@@ -978,7 +1044,7 @@ fn unimplemented(with_status: bool) -> ExitCode {
 }
 
 fn proposed(with_status: bool) -> ExitCode {
-    print_adrs("proposed", with_status, |line| {
+    print_adrs("proposed", with_status, None, |line| {
         line.is_some_and(|line| line.status == status::Status::Proposed)
     })
 }

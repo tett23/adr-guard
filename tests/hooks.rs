@@ -1956,6 +1956,145 @@ mod unimplemented {
     }
 
     #[test]
+    fn adr0029_i1_limits_results_to_scope_in_listing_order() {
+        let dir = unimplemented_repo();
+        let p = dir.path();
+        write(
+            p,
+            "pkg/docs/app/adr/0003-c.md",
+            "Status: accepted-pending\n",
+        );
+        write(
+            p,
+            "pkg/docs/app/adr/nested/0002-b.md",
+            "Status: superseded-pending [{\"part\":null,\"by\":[\"docs/adr/0001-a.md\"]}]\n",
+        );
+        write(
+            p,
+            "pkg/docs/apple/adr/0001-a.md",
+            "Status: accepted-pending\n",
+        );
+        write(p, "pkg/docs/app/adr/0004-d.md", "Status: accepted\n");
+        std::fs::create_dir(p.join("empty")).unwrap();
+
+        assert_eq!(
+            run(p, &["unimplemented", "--scope", "."]),
+            run(p, &["unimplemented"]),
+        );
+        assert_eq!(
+            run(p, &["unimplemented", "--scope", "pkg/docs/app"]),
+            (
+                0,
+                "pkg/docs/app/adr/0003-c.md\npkg/docs/app/adr/nested/0002-b.md\n".into(),
+            ),
+        );
+        let absolute = p.join("pkg/docs/app").canonicalize().unwrap();
+        let expected = (
+            0,
+            concat!(
+                "accepted-pending\tpkg/docs/app/adr/0003-c.md\n",
+                "superseded-pending [{\"part\":null,\"by\":[\"docs/adr/0001-a.md\"]}]",
+                "\tpkg/docs/app/adr/nested/0002-b.md\n",
+            )
+            .into(),
+        );
+        assert_eq!(
+            run(
+                p,
+                &[
+                    "unimplemented",
+                    "--status",
+                    "--scope",
+                    absolute.to_str().unwrap()
+                ]
+            ),
+            expected,
+        );
+        assert_eq!(
+            run(
+                &p.join("pkg"),
+                &["unimplemented", "--scope", "docs/app", "--status"]
+            ),
+            expected,
+        );
+        assert_eq!(
+            run(p, &["unimplemented", "--scope", "empty"]),
+            (0, String::new())
+        );
+    }
+
+    #[test]
+    fn adr0029_i2_invalid_scope_reports_the_cause_on_stderr() {
+        let dir = unimplemented_repo();
+        let p = dir.path();
+        for scope in ["missing", ADR, ".."] {
+            let output = Command::new(BIN)
+                .current_dir(p)
+                .args(["unimplemented", "--scope", scope])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{scope}: {output:?}");
+            assert!(output.stdout.is_empty(), "{scope}: {output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                stderr.starts_with(&format!("unimplemented: {scope}: ")),
+                "{stderr}"
+            );
+            assert!(!stderr.trim_end().ends_with(':'));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0029_i2_rejects_scope_through_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unimplemented_repo();
+        let p = dir.path();
+        symlink("docs", p.join("alias")).unwrap();
+        for scope in ["alias", "alias/adr", "alias/../docs"] {
+            let output = Command::new(BIN)
+                .current_dir(p)
+                .args(["unimplemented", "--scope", scope])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{scope}: {output:?}");
+            assert!(output.stdout.is_empty(), "{scope}: {output:?}");
+            assert!(
+                String::from_utf8(output.stderr)
+                    .unwrap()
+                    .contains("シンボリックリンク"),
+                "{scope}",
+            );
+        }
+    }
+
+    #[test]
+    fn adr0029_i2_rejects_missing_or_duplicate_scope() {
+        let dir = unimplemented_repo();
+        for args in [
+            &["unimplemented", "--scope"][..],
+            &["unimplemented", "--scope", "--status"],
+            &["unimplemented", "--scope", ".", "--scope", "docs"],
+            &["list", "--scope", "."],
+            &["proposed", "--scope", "."],
+        ] {
+            assert_eq!(run(dir.path(), args), (64, String::new()), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn adr0029_a2_help_mentions_scope() {
+        let (_, stdout) = run(Path::new("."), &["--help"]);
+        assert!(stdout.contains("adr-guard unimplemented [--status] [--scope <ディレクトリ>]"));
+        assert!(
+            stdout.contains(
+                "--scope <ディレクトリ>  指定ディレクトリ以下の実装待ちADRだけを一覧する。"
+            )
+        );
+    }
+
+    #[test]
     fn allow_status_permits_marking_as_implemented() {
         let dir = unimplemented_repo();
         let p = dir.path();

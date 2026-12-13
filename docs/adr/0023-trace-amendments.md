@@ -1,6 +1,6 @@
 # ADR 0023: trace で元の決定から修正ADRをたどる
 
-Status: accepted
+Status: superseded [{"part":"実装しないこと (修正先から元のADRへの逆引き)","by":["docs/adr/0030-trace-amendments-in-reverse.md"]}]
 
 ## 文脈
 
