@@ -1,6 +1,6 @@
 # ADR 0030: trace で修正先から元の ADR を逆引きする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
