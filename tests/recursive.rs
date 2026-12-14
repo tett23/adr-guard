@@ -1,4 +1,4 @@
-//! ADR 0033: ディレクトリの下のリポジトリの ADR をまとめて一覧する。
+//! ADR 0033, ADR 0034: ディレクトリの下のリポジトリの ADR をまとめて一覧する。
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -332,4 +332,59 @@ fn recursive_broken_repository_is_reported() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("リポジトリを読めませんでした"), "{stderr}");
+}
+
+/// `repo` に worktree `name` を作り、`.git` ファイルを消して `prunable` にする。
+fn make_prunable(repo: &Path, name: &str) {
+    git(
+        repo,
+        &["worktree", "add", "-q", &format!("../{name}"), "-b", name],
+    );
+    let wt = repo.parent().unwrap().join(name);
+    std::fs::remove_file(wt.join(".git")).unwrap();
+    assert!(wt.is_dir());
+    let listed = Command::new("git")
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        text.lines()
+            .any(|l| l == "prunable" || l.starts_with("prunable ")),
+        "{text}"
+    );
+}
+
+#[test]
+fn adr0034_i1_i2_i3_prunable_worktree_is_skipped() {
+    let base = tree();
+    let p = base.path();
+    let expected = ok(&run(p, &["proposed", "--recursive"]));
+    make_prunable(&p.join("group/b"), "gone1");
+    let one = run(p, &["proposed", "--recursive"]);
+    assert_eq!(one.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&one.stderr), "");
+    assert_eq!(lines(&one), expected);
+    make_prunable(&p.join("group/b"), "gone2");
+    let two = run(p, &["proposed", "--recursive"]);
+    assert_eq!(two.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&two.stderr), "");
+    assert_eq!(lines(&two), expected);
+}
+
+#[test]
+fn adr0034_i1_i4_other_failures_are_reported() {
+    let base = tree();
+    let p = base.path();
+    make_prunable(&p.join("group/b"), "gone1");
+    let broken = p.join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /no/such/gitdir\n").unwrap();
+    let output = run(p, &["proposed", "--recursive"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("broken"), "{stderr}");
+    assert!(!stderr.contains("gone1"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
 }

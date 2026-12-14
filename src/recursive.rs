@@ -50,6 +50,8 @@ fn find_roots(dir: &Path, depth: usize, limit: Option<usize>) -> Vec<PathBuf> {
 struct Worktree {
     path: PathBuf,
     bare: bool,
+    /// git が `git worktree prune` で片付けてよいとした (ADR 0034)。
+    prunable: bool,
 }
 
 fn worktrees(root: &Path) -> Option<Vec<Worktree>> {
@@ -63,6 +65,9 @@ fn worktrees(root: &Path) -> Option<Vec<Worktree>> {
                 Some(Worktree {
                     path: PathBuf::from(path),
                     bare: block.lines().any(|line| line == "bare"),
+                    prunable: block
+                        .lines()
+                        .any(|line| line == "prunable" || line.starts_with("prunable ")),
                 })
             })
             .collect(),
@@ -193,7 +198,7 @@ pub fn run(
         for worktree in repository
             .worktrees
             .iter()
-            .filter(|worktree| !worktree.bare && worktree.path.is_dir())
+            .filter(|worktree| !worktree.bare && !worktree.prunable && worktree.path.is_dir())
         {
             match entries(&worktree.path, &include) {
                 Some(found) => collected.extend(
