@@ -1,6 +1,6 @@
 # ADR 0034: `--recursive` で、git が片付けてよいとした worktree を黙って飛ばす
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

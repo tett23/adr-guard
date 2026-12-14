@@ -118,7 +118,7 @@
   - ステータスの行がちょうど1つあり、その状態が Proposed のADRを対象とする（[ADR 0012](adr/0012-status-line-and-status-adt.md)）。
 - `adr-guard list|proposed|unimplemented --recursive [--dir <ディレクトリ>] [--depth <N>]`（[ADR 0033](adr/0033-list-adrs-across-repositories.md)）
   - 基準のディレクトリ（`--dir`、省けば現在のディレクトリ。シンボリックリンクならその先）から、ディレクトリを深さ優先で辿り、中に `.git`（ディレクトリかファイル）があるディレクトリをリポジトリの根として見つける。根の中と `.git` には入らず、基準のディレクトリより下のシンボリックリンクは辿らない。`--depth <N>` では、深さ（基準のディレクトリが0）が `N` のディレクトリの中は読まない。基準のディレクトリの祖先は調べない。
-  - 見つけた根は、`git rev-parse --path-format=absolute --git-common-dir` の実体の絶対パスが同じなら一つのリポジトリとする。各リポジトリの `git worktree list --porcelain` の worktree（bare とディレクトリの無いものを除く）で、`--recursive` なしと同じ規則で行を作り、まったく同じ行を一つにまとめる。
+  - 見つけた根は、`git rev-parse --path-format=absolute --git-common-dir` の実体の絶対パスが同じなら一つのリポジトリとする。各リポジトリの `git worktree list --porcelain` の worktree（bare、ディレクトリの無いもの、`prunable` の行が付くものを除く。[ADR 0034](adr/0034-skip-prunable-worktrees.md)）で、`--recursive` なしと同じ規則で行を作り、まったく同じ行を一つにまとめる。
   - 出力は `<リポジトリの名前><タブ><--recursive なしの行>`。名前は、主な作業ツリー（最初の項目。bare でなく、ディレクトリがあるもの）が基準のディレクトリの下ならその相対パス、そうでなければ見つけた根の相対パスのうちバイト順で最初のもの。基準のディレクトリ自身は `.`。行は名前のバイト順、リポジトリの中ではパス、次にステータスのバイト順に並べる。
   - 基準のディレクトリが無いかディレクトリでなければ、`<サブコマンド>: <--dir の値>: ` と理由を出して終了コード1。根で `git rev-parse` か `git worktree list` が失敗すれば `<サブコマンド>: <根>: リポジトリを読めませんでした`、worktree で ADR を列挙できなければ `<サブコマンド>: <worktree>: ADRを列挙できませんでした` を出してほかを続け、最後に終了コード1。失敗が無ければ、該当が無くても終了コード0。
 - `adr-guard links [--fix [--include-committed]]`（[ADR 0009](adr/0009-require-links-for-adr-references.md)）
