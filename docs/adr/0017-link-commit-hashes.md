@@ -1,6 +1,6 @@
 # ADR 0017: `links --commits` で、文書の中のコミットハッシュをGitHubのコミットへのリンクにする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

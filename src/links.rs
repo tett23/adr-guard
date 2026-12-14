@@ -787,6 +787,31 @@ pub fn map_inline_links(
     (mapped, count)
 }
 
+/// [`plain_lines`] の項目。
+pub type PlainLine<'a> = (usize, &'a str, Vec<(usize, &'a str)>);
+
+/// 本文の行（フェンスの中と参照定義の行を除く）と、行の中のリンクでもインラインのコードでもない区間（ADR 0017）。
+/// 各項目は、1から始まる行番号、行、区間の行内の開始位置と区間。
+pub fn plain_lines(content: &str) -> Vec<PlainLine<'_>> {
+    lines_with_fences(content)
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, (line, verbatim))| !verbatim && !is_definition(line))
+        .map(|(index, (line, _))| {
+            let texts = segments(line)
+                .into_iter()
+                .filter_map(|segment| match segment {
+                    Segment::Text(text) => {
+                        Some((text.as_ptr() as usize - line.as_ptr() as usize, text))
+                    }
+                    _ => None,
+                })
+                .collect();
+            (index + 1, line, texts)
+        })
+        .collect()
+}
+
 /// リンクの無いADRの参照の、行番号と番号（参照先を解決しない。ADR 0018）。
 pub fn unlinked_numbers(content: &str) -> Vec<(usize, String)> {
     lines_with_fences(content)
