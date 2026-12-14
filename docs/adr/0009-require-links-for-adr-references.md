@@ -1,6 +1,6 @@
 # ADR 0009: リンクの無いADRの参照をエラーにし、自動で修正する
 
-Status: superseded [{"by":["docs/adr/0015-allow-link-changes.md"],"part":"--allow-links で許可する変更"}]
+Status: superseded [{"by":["docs/adr/0015-allow-link-changes.md"],"part":"--allow-links で許可する変更"},{"part":null,"by":["docs/adr/0017-link-commit-hashes.md"],"kind":"supplement"}]
 
 ## 文脈
 
