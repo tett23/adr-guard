@@ -1,6 +1,6 @@
 # ADR 0033: ディレクトリの下のリポジトリの ADR をまとめて一覧する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
