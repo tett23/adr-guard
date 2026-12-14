@@ -11,10 +11,11 @@
 //! - `adr-guard unimplemented [--status|--paths] [--scope <ディレクトリ>]`: 採択して実装を待つADRを一覧する（ADR 0016、0025、0029）。
 //! - `adr-guard context <path>`: ADRの前後の修正関係を一覧する（ADR 0031）。
 //! - `adr-guard check-numbers`、`adr-guard renumber [--dry-run]`: ADRの番号の重複を検査・修復する（ADR 0018）。
-//! - `adr-guard links [--fix [--include-committed]]`: リンクの無いADRの参照を検査・修正する（ADR 0009）。
+//! - `adr-guard links [--fix [--include-committed]] [--commits]`: リンクの無いADRの参照とコミットハッシュを検査・修正する（ADR 0009、0017）。
 //! - `adr-guard check-status`: ADRのステータスの行（`ステータス:` か `Status:`）がちょうど1つあるか検査する（ADR 0012）。
 //! - `adr-guard --version`、`adr-guard --help`: バージョンとヘルプを表示する（ADR 0003、0009）。
 
+mod commits;
 mod lifecycle;
 mod links;
 mod numbers;
@@ -38,7 +39,10 @@ const ALLOW_ENV: &str = "ADR_GUARD_ALLOW";
 const ADVICE: &str = "仕様を変更する場合は、新しいADRを作成してください。";
 const RECORD_ADVICE: &str = "記録を直す場合は、新しい記録を作成してください。";
 const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミット済みのADRは --fix --include-committed で修正し、検査に --allow-links を付けてコミットしてください。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
+/// `links --commits` の最後の案内（ADR 0017）。
+const COMMITS_ADVICE: &str =
+    "コミットハッシュは --commits を付けて修正します（adr-guard links --fix --commits）。";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]] [--commits]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -169,7 +173,7 @@ ADRとステータス:
     --recursive、--dir、--depth は list と同じ（--scope とは併用できない）。
     終了コード: 0 成功（該当なしでも0）、1 指定した範囲を使えない、gitのリポジトリの外など、64 引数の誤り
 
-  adr-guard links [--fix [--include-committed]]
+  adr-guard links [--fix [--include-committed]] [--commits]
     作業ツリーの .md のファイルにある、リンクの無いADRの参照を「<パス>:<行>: ...」の形で標準エラーに表示する。
     ほかのモジュールやディレクトリのADRは「golem-driver ADR 0015」「docs/adr ADR 0187」のように修飾子を前に付けて書く。
     修飾子が名前なら docs/<名前>/adr など、パスならそのディレクトリのADRへ「[golem-driver ADR 0015](...)」の形でつなぐ。
@@ -180,6 +184,14 @@ ADRとステータス:
                          コミット済みのADRは書きかえない。修飾子の参照先が無いものは直せない。
     --include-committed  --fix と一緒に使う。コミット済みのADRも書きかえる。
                          書きかえたADRのコミットには、検査の --allow-links が必要。
+    --commits            ADRの参照に加えて、リンクの無いコミットハッシュも検査・修正する（付けなければ検査しない）。
+                         コミットハッシュは、7〜40文字の小文字の16進数で、リポジトリのコミットに一意に解決するもの
+                         （前後が英数字、_ - / . # @ のものと、コードの中、リンクの中、URLの中は対象外）。
+                         リンクは [<元の文字列>](https://github.com/<owner>/<repo>/commit/<完全なハッシュ>) の形にする。
+                         <owner>/<repo> は git remote get-url origin から求める。origin が GitHub のURL
+                         （git@github.com:o/r.git、ssh://git@github.com/o/r.git、https://github.com/o/r）でなければ、
+                         「links: origin が GitHub のリポジトリではありません」を表示して終了コード1。
+                         浅いクローンでは古いコミットを解決できない（CIでは fetch-depth: 0）。
     終了コード: 0 リンクの無い参照なし（--fix では、修正後に残っていない）、1 残っている
 
   adr-guard check-status
@@ -247,6 +259,9 @@ ADRとステータス:
   # リンクの無いADRの参照を修正する
   adr-guard links --fix
   adr-guard links --fix --include-committed
+
+  # リンクの無いコミットハッシュも修正する
+  adr-guard links --fix --commits
   git commit  # pre-commit hookに --allow-links が必要";
 
 fn version() -> String {
@@ -303,6 +318,7 @@ enum Subcommand<'a> {
     Links {
         fix: bool,
         include_committed: bool,
+        commits: bool,
     },
     CheckStatus,
     CheckNumbers,
@@ -388,7 +404,7 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         "trace" => &["--graph", "--list", "--reverse"],
         "renumber" => &["--dry-run"],
         "claude-hook" | "codex-hook" => &["--allow-status"],
-        "links" => &["--fix", "--include-committed"],
+        "links" => &["--fix", "--include-committed", "--commits"],
         _ => &[],
     };
     let unique: HashSet<&str> = options.iter().copied().collect();
@@ -415,6 +431,7 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         ("links", []) if has("--fix") || !has("--include-committed") => Some(Subcommand::Links {
             fix: has("--fix"),
             include_committed: has("--include-committed"),
+            commits: has("--commits"),
         }),
         ("check-status", []) => Some(Subcommand::CheckStatus),
         ("check-numbers", []) => Some(Subcommand::CheckNumbers),
@@ -459,7 +476,8 @@ fn main() -> ExitCode {
         Some(Subcommand::Links {
             fix,
             include_committed,
-        }) => links(fix, include_committed),
+            commits,
+        }) => links(fix, include_committed, commits),
         Some(Subcommand::CheckStatus) => check_status(),
         Some(Subcommand::CheckNumbers) => check_numbers(),
         Some(Subcommand::Renumber { dry_run }) => renumber(dry_run),
@@ -970,11 +988,20 @@ fn scan_document(path: &str, content: &str, adrs: &[String]) -> (String, Vec<lin
     links::check(path, content, adrs, adr_number(path))
 }
 
-/// `adr-guard links [--fix [--include-committed]]`（ADR 0009）。
-fn links(fix: bool, include_committed: bool) -> ExitCode {
+/// `adr-guard links [--fix [--include-committed]] [--commits]`（ADR 0009、0017）。
+fn links(fix: bool, include_committed: bool, commits: bool) -> ExitCode {
     let Some((root, files)) = work_tree_files() else {
         eprintln!("links: 文書を列挙できませんでした");
         return ExitCode::FAILURE;
+    };
+    let repo = if commits {
+        let Some(repo) = commits::origin_repo(&root) else {
+            eprintln!("links: origin が GitHub のリポジトリではありません");
+            return ExitCode::FAILURE;
+        };
+        Some(repo)
+    } else {
+        None
     };
     let adrs = adr_paths(&files);
     let committed: HashSet<String> = git(&["ls-tree", "-r", "--name-only", "-z", "HEAD"], &root)
@@ -995,7 +1022,18 @@ fn links(fix: bool, include_committed: bool) -> ExitCode {
             continue;
         };
         let (fixed, findings) = scan_document(path, &content, &adrs);
-        if findings.is_empty() {
+        // コミットハッシュ（ADR 0017）。ADRの参照の置きかえは行数を変えないため、行番号は元の文書と同じ
+        let (fixed, hits) = match &repo {
+            Some(repo) => {
+                let texts: Vec<&str> = commits::candidates(&fixed)
+                    .into_iter()
+                    .map(|c| c.text)
+                    .collect();
+                commits::link(&fixed, repo, &commits::resolve(&root, &texts))
+            }
+            None => (fixed, Vec::new()),
+        };
+        if findings.is_empty() && hits.is_empty() {
             continue;
         }
         let record = is_record_path(path);
@@ -1007,6 +1045,12 @@ fn links(fix: bool, include_committed: bool) -> ExitCode {
             eprintln!("{path}:{}: {}", finding.line, finding.message());
         }
         remaining += unfixable.len();
+        let mut fixable: Vec<(usize, String)> = fixable
+            .iter()
+            .map(|finding| (finding.line, finding.message()))
+            .chain(hits.iter().map(|hit| (hit.line, hit.message())))
+            .collect();
+        fixable.sort_by_key(|&(line, _)| line);
         if fixable.is_empty() {
             continue;
         }
@@ -1028,13 +1072,16 @@ fn links(fix: bool, include_committed: bool) -> ExitCode {
             (true, false) => "（コミット済みのADR。--include-committed で修正できます）",
             (true, true) => "（コミット済みの記録。--include-committed で修正できます）",
         };
-        for finding in &fixable {
-            eprintln!("{path}:{}: {}{note}", finding.line, finding.message());
+        for (line, message) in &fixable {
+            eprintln!("{path}:{line}: {message}{note}");
         }
         remaining += fixable.len();
     }
     if remaining > 0 {
         eprintln!("{LINKS_ADVICE}");
+        if commits {
+            eprintln!("{COMMITS_ADVICE}");
+        }
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
