@@ -6,9 +6,9 @@
 //! - `adr-guard claude-hook [--allow-status]`: Claude CodeのPreToolUse hookとして、Write/Edit/MultiEditを検査する。
 //! - `adr-guard codex-hook [--allow-status]`: CodexのPreToolUse hookとして、apply_patchのパッチを検査する（ADR 0021）。
 //! - `adr-guard check-range [--allow-status] [--allow-links] <base> <head>`: CIで、範囲内の各コミットを検査する。
-//! - `adr-guard list [--status]`、`adr-guard proposed [--status]`: ADRと、ステータスが提案のADRを一覧する（ADR 0005、0006、0007）。
+//! - `adr-guard list [--status|--paths]`、`adr-guard proposed [--status|--paths]`: ADRと、ステータスが提案のADRを一覧する（ADR 0005、0006、0007、0035）。
 //!   `--recursive` では、ディレクトリの下のリポジトリの全 worktree をまとめて一覧する（ADR 0033）。
-//! - `adr-guard unimplemented [--status] [--scope <ディレクトリ>]`: 採択して実装を待つADRを一覧する（ADR 0016、0025、0029）。
+//! - `adr-guard unimplemented [--status|--paths] [--scope <ディレクトリ>]`: 採択して実装を待つADRを一覧する（ADR 0016、0025、0029）。
 //! - `adr-guard context <path>`: ADRの前後の修正関係を一覧する（ADR 0031）。
 //! - `adr-guard check-numbers`、`adr-guard renumber [--dry-run]`: ADRの番号の重複を検査・修復する（ADR 0018）。
 //! - `adr-guard links [--fix [--include-committed]]`: リンクの無いADRの参照を検査・修正する（ADR 0009）。
@@ -20,6 +20,7 @@ mod links;
 mod numbers;
 mod patch;
 mod recursive;
+mod relpath;
 mod revisions;
 mod status;
 mod trace;
@@ -37,7 +38,7 @@ const ALLOW_ENV: &str = "ADR_GUARD_ALLOW";
 const ADVICE: &str = "仕様を変更する場合は、新しいADRを作成してください。";
 const RECORD_ADVICE: &str = "記録を直す場合は、新しい記録を作成してください。";
 const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミット済みのADRは --fix --include-committed で修正し、検査に --allow-links を付けてコミットしてください。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status] [--scope <ディレクトリ>] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -132,9 +133,12 @@ ADRとステータス:
     順方向と逆方向を起点から別々にたどる。関連ADRの注記と外部URLへの変更も出す。
     終了コード: 0 成功、1 起点・索引・到達範囲のエラー、64 引数の誤り
 
-  adr-guard list [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]
+  adr-guard list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]
     作業ツリーにあるADR（未コミットのものも含む）のパスを、1行に1つずつ標準出力に出力する。
     --status  「<ステータス><タブ><パス>」の形で出力する。ステータスの行が無ければステータスは空。
+    --paths      対象の ADR のファイルのパスを、現在のディレクトリからの相対パスで1行ずつ出す。
+                 --recursive では、同じ ADR は主な作業ツリーのものを優先して1行だけ出す。
+                 --status とは一緒に使えない。
     --recursive  基準のディレクトリの下のリポジトリを探し、各リポジトリのすべての worktree の行を
                  重複を除いて「<リポジトリ><タブ><行>」の形で出力する。リポジトリの中には入らない。
                  list、proposed、unimplemented で使える（unimplemented の --scope とは併用できない）。
@@ -142,19 +146,25 @@ ADRとステータス:
     --depth <N>  --recursive で探す深さの上限（基準のディレクトリが0）。省けば葉まで探す。
     終了コード: 0 成功、1 gitのリポジトリの外、--recursive で読めないリポジトリがあるなど、64 引数の誤り
 
-  adr-guard proposed [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]
+  adr-guard proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]
     ステータスが Proposed（「提案…」か「Proposed」）のADRのパスを、1行に1つずつ標準出力に出力する。
     レビュー待ちのADRを探すのに使う。
     --status  「<ステータス><タブ><パス>」の形で出力する。
+    --paths      対象の ADR のファイルのパスを、現在のディレクトリからの相対パスで1行ずつ出す。
+                 --recursive では、同じ ADR は主な作業ツリーのものを優先して1行だけ出す。
+                 --status とは一緒に使えない。
     --recursive、--dir、--depth は list と同じ。
     終了コード: 0 成功（該当なしでも0）、1 gitのリポジトリの外など、64 引数の誤り
 
-  adr-guard unimplemented [--status] [--scope <ディレクトリ>] [--recursive [--dir <ディレクトリ>] [--depth <N>]]
+  adr-guard unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]
     ステータスが AcceptedNotImplemented（「accepted-pending」「採択（未実装）…」「Accepted (not implemented)」）か
     SupersededPending（「superseded-pending [...]」）のADRのパスを、
     1行に1つずつ標準出力に出力する。採択されたがまだ実装されていないADRを探し、実装するのに使う。
     実装したら、ステータスの行を「採択」に書きかえる（--allow-status で許可される）。
     --status  「<ステータス><タブ><パス>」の形で出力する。
+    --paths      対象の ADR のファイルのパスを、現在のディレクトリからの相対パスで1行ずつ出す。
+                 --recursive では、同じ ADR は主な作業ツリーのものを優先して1行だけ出す。
+                 --status とは一緒に使えない。
     --scope <ディレクトリ>  指定ディレクトリ以下の実装待ちADRだけを一覧する。
     --recursive、--dir、--depth は list と同じ（--scope とは併用できない）。
     終了コード: 0 成功（該当なしでも0）、1 指定した範囲を使えない、gitのリポジトリの外など、64 引数の誤り
@@ -278,15 +288,15 @@ enum Subcommand<'a> {
         allow: Allow,
     },
     List {
-        status: bool,
+        output: Output,
         recursive: Option<recursive::Options<'a>>,
     },
     Proposed {
-        status: bool,
+        output: Output,
         recursive: Option<recursive::Options<'a>>,
     },
     Unimplemented {
-        status: bool,
+        output: Output,
         scope: Option<&'a str>,
         recursive: Option<recursive::Options<'a>>,
     },
@@ -303,10 +313,22 @@ enum Subcommand<'a> {
     Help,
 }
 
+/// 一覧の出力の形（ADR 0007、0035）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// パスだけ（リポジトリの根からの相対パス）
+    Plain,
+    /// `--status`: ステータスとパス
+    Status,
+    /// `--paths`: 現在のディレクトリからの相対パス
+    Paths,
+}
+
 /// `list`、`proposed`、`unimplemented` の引数。値を取るオプションは、値が `--` で始まれば値が無いとみなす
 /// （ADR 0029、0033）。
 fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcommand<'a>> {
     let mut status = false;
+    let mut paths = false;
     let mut recursive = false;
     let mut scope = None;
     let mut dir = None;
@@ -316,6 +338,7 @@ fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcomman
     while let Some(arg) = args.next() {
         match arg {
             "--status" if !status => status = true,
+            "--paths" if !paths => paths = true,
             "--recursive" if !recursive => recursive = true,
             "--scope" if command == "unimplemented" && scope.is_none() => {
                 scope = Some(value(args.next())?);
@@ -327,15 +350,23 @@ fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcomman
             _ => return None,
         }
     }
+    if status && paths {
+        return None;
+    }
+    let output = match (status, paths) {
+        (true, _) => Output::Status,
+        (_, true) => Output::Paths,
+        _ => Output::Plain,
+    };
     if (!recursive && (dir.is_some() || depth.is_some())) || (recursive && scope.is_some()) {
         return None;
     }
     let recursive = recursive.then_some(recursive::Options { dir, depth });
     match command {
-        "list" => Some(Subcommand::List { status, recursive }),
-        "proposed" => Some(Subcommand::Proposed { status, recursive }),
+        "list" => Some(Subcommand::List { output, recursive }),
+        "proposed" => Some(Subcommand::Proposed { output, recursive }),
         _ => Some(Subcommand::Unimplemented {
-            status,
+            output,
             scope,
             recursive,
         }),
@@ -409,21 +440,21 @@ fn main() -> ExitCode {
         Some(Subcommand::ClaudeHook { allow }) => claude_hook(allow),
         Some(Subcommand::CodexHook { allow }) => codex_hook(allow),
         Some(Subcommand::CheckRange { base, head, allow }) => check_range(base, head, allow),
-        Some(Subcommand::List { status, recursive }) => match recursive {
-            Some(options) => recursive::run("list", status, &options, is_any),
-            None => list(status),
+        Some(Subcommand::List { output, recursive }) => match recursive {
+            Some(options) => recursive::run("list", output, &options, is_any),
+            None => list(output),
         },
-        Some(Subcommand::Proposed { status, recursive }) => match recursive {
-            Some(options) => recursive::run("proposed", status, &options, is_proposed),
-            None => proposed(status),
+        Some(Subcommand::Proposed { output, recursive }) => match recursive {
+            Some(options) => recursive::run("proposed", output, &options, is_proposed),
+            None => proposed(output),
         },
         Some(Subcommand::Unimplemented {
-            status,
+            output,
             scope,
             recursive,
         }) => match recursive {
-            Some(options) => recursive::run("unimplemented", status, &options, is_unimplemented),
-            None => unimplemented(status, scope),
+            Some(options) => recursive::run("unimplemented", output, &options, is_unimplemented),
+            None => unimplemented(output, scope),
         },
         Some(Subcommand::Links {
             fix,
@@ -1046,12 +1077,12 @@ fn scoped_directory(root: &Path, scope: &str) -> Result<PathBuf, String> {
         .map_err(|_| "作業ツリーの外にあります".into())
 }
 
-/// `include` を満たすステータスのADRを出力する。`with_status` なら `<ステータス><タブ><パス>`、
-/// そうでなければパスだけを出力する。ステータスの行が無いか2つ以上あれば、ステータスを空にする
-/// （ADR 0007、0012）。
+/// `include` を満たすステータスのADRを出力する。`--status` なら `<ステータス><タブ><パス>`、
+/// `--paths` なら現在のディレクトリからの相対パス、そうでなければリポジトリの根からのパスだけを出力する
+/// （ADR 0035）。ステータスの行が無いか2つ以上あれば、ステータスを空にする（ADR 0007、0012）。
 fn print_adrs(
     command: &str,
-    with_status: bool,
+    output: Output,
     scope: Option<&str>,
     include: impl Fn(Option<&status::StatusLine>) -> bool,
 ) -> ExitCode {
@@ -1059,6 +1090,17 @@ fn print_adrs(
         eprintln!("{command}: ADRを列挙できませんでした");
         return ExitCode::FAILURE;
     };
+    let base = match output {
+        Output::Paths => match (std::env::current_dir(), root.canonicalize()) {
+            (Ok(cwd), Ok(root)) => cwd.canonicalize().ok().map(|cwd| (cwd, root)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if output == Output::Paths && base.is_none() {
+        eprintln!("{command}: 現在のディレクトリを解決できませんでした");
+        return ExitCode::FAILURE;
+    }
     let directory = match scope.map(|path| scoped_directory(&root, path)).transpose() {
         Ok(directory) => directory,
         Err(error) => {
@@ -1079,12 +1121,12 @@ fn print_adrs(
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default();
                 let line = status::status(&content);
-                include(line.as_ref()).then(|| {
-                    if with_status {
+                include(line.as_ref()).then(|| match (&base, output) {
+                    (Some((cwd, root)), _) => relpath::relative_path(cwd, &root.join(&path)),
+                    (None, Output::Status) => {
                         format!("{}\t{path}", line.as_ref().map_or("", |line| line.raw))
-                    } else {
-                        path
                     }
+                    (None, _) => path,
                 })
             }),
     )
@@ -1108,17 +1150,17 @@ fn is_proposed(line: Option<&status::StatusLine>) -> bool {
     line.is_some_and(|line| line.status == status::Status::Proposed)
 }
 
-fn list(with_status: bool) -> ExitCode {
-    print_adrs("list", with_status, None, is_any)
+fn list(output: Output) -> ExitCode {
+    print_adrs("list", output, None, is_any)
 }
 
 /// 実装待ちのADRを、必要なら指定のディレクトリ以下から一覧する（ADR 0016、0025、0029）。
-fn unimplemented(with_status: bool, scope: Option<&str>) -> ExitCode {
-    print_adrs("unimplemented", with_status, scope, is_unimplemented)
+fn unimplemented(output: Output, scope: Option<&str>) -> ExitCode {
+    print_adrs("unimplemented", output, scope, is_unimplemented)
 }
 
-fn proposed(with_status: bool) -> ExitCode {
-    print_adrs("proposed", with_status, None, is_proposed)
+fn proposed(output: Output) -> ExitCode {
+    print_adrs("proposed", output, None, is_proposed)
 }
 
 /// `adr-guard check-numbers`：作業ツリーのADRの番号の重複を検査する（ADR 0018）。

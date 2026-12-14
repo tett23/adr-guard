@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::{adr_paths, git, status, work_tree_files_in};
+use crate::{Output, adr_paths, git, relpath, status, work_tree_files_in};
 
 /// `--recursive` のオプション。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +142,7 @@ fn entries(
 /// `<サブコマンド> --recursive` を実行する。
 pub fn run(
     command: &str,
-    with_status: bool,
+    output: Output,
     options: &Options,
     include: impl Fn(Option<&status::StatusLine>) -> bool,
 ) -> ExitCode {
@@ -155,6 +155,14 @@ pub fn run(
         }
         Err(error) => {
             eprintln!("{command}: {given}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let with_status = output == Output::Status;
+    let cwd = match std::env::current_dir().and_then(|cwd| cwd.canonicalize()) {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            eprintln!("{command}: 現在のディレクトリを解決できませんでした: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -192,20 +200,39 @@ pub fn run(
     }
 
     let mut lines: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    // --paths: (リポジトリの名前, ADR のパス) ごとに選んだ worktree。主な作業ツリーを優先し、
+    // なければパスがバイト順で最初のもの (ADR 0035)
+    let mut chosen: BTreeMap<(String, String), (bool, PathBuf)> = BTreeMap::new();
     for repository in repositories.values() {
         let name = repository.name(&base);
-        let collected = lines.entry(name).or_default();
-        for worktree in repository
+        let collected = lines.entry(name.clone()).or_default();
+        for (index, worktree) in repository
             .worktrees
             .iter()
-            .filter(|worktree| !worktree.bare && !worktree.prunable && worktree.path.is_dir())
+            .enumerate()
+            .filter(|(_, worktree)| !worktree.bare && !worktree.prunable && worktree.path.is_dir())
         {
             match entries(&worktree.path, &include) {
-                Some(found) => collected.extend(
-                    found
-                        .into_iter()
-                        .map(|(path, raw)| (path, if with_status { raw } else { String::new() })),
-                ),
+                Some(found) => {
+                    let canonical = worktree
+                        .path
+                        .canonicalize()
+                        .unwrap_or_else(|_| worktree.path.clone());
+                    for (path, _) in &found {
+                        let candidate = (index != 0, canonical.clone());
+                        chosen
+                            .entry((name.clone(), path.clone()))
+                            .and_modify(|current| {
+                                *current = (*current).clone().min(candidate.clone())
+                            })
+                            .or_insert(candidate);
+                    }
+                    collected.extend(
+                        found.into_iter().map(|(path, raw)| {
+                            (path, if with_status { raw } else { String::new() })
+                        }),
+                    );
+                }
                 None => {
                     eprintln!(
                         "{command}: {}: ADRを列挙できませんでした",
@@ -217,18 +244,27 @@ pub fn run(
         }
     }
 
-    let out: String = lines
-        .iter()
-        .flat_map(|(name, entries)| {
-            entries.iter().map(move |(path, raw)| {
-                if with_status {
-                    format!("{name}\t{raw}\t{path}\n")
-                } else {
-                    format!("{name}\t{path}\n")
-                }
+    let out: String = if output == Output::Paths {
+        chosen
+            .iter()
+            .map(|((_, path), (_, worktree))| {
+                format!("{}\n", relpath::relative_path(&cwd, &worktree.join(path)))
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        lines
+            .iter()
+            .flat_map(|(name, entries)| {
+                entries.iter().map(move |(path, raw)| {
+                    if with_status {
+                        format!("{name}\t{raw}\t{path}\n")
+                    } else {
+                        format!("{name}\t{path}\n")
+                    }
+                })
+            })
+            .collect()
+    };
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
     if failed {
         ExitCode::FAILURE

@@ -388,3 +388,162 @@ fn adr0034_i1_i4_other_failures_are_reported() {
     assert!(!stderr.contains("gone1"), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
 }
+
+/// ADR 0035 用。主な作業ツリー `zmain` と、worktree `a1`、`a2`。
+fn paths_tree() -> TempDir {
+    let base = TempDir::new().unwrap();
+    let p = base.path();
+    let main = p.join("zmain");
+    init(
+        &main,
+        &[
+            ("docs/adr/0001-a.md", "proposed"),
+            ("docs/adr/0002-both.md", "proposed"),
+            ("docs/adr/0005-flip.md", "accepted"),
+        ],
+    );
+    git(&main, &["worktree", "add", "-q", "../a1", "-b", "a1"]);
+    git(&main, &["worktree", "add", "-q", "../a2", "-b", "a2"]);
+    write(&p.join("a1"), "docs/adr/0003-only-a1.md", "proposed");
+    write(&p.join("a1"), "docs/adr/0004-x.md", "proposed");
+    write(&p.join("a1"), "docs/adr/0005-flip.md", "proposed");
+    write(&p.join("a2"), "docs/adr/0004-x.md", "accepted-pending");
+    base
+}
+
+/// 出力の各行が、現在のディレクトリから開けるファイルで、中身が `statuses` のどれかであること。
+fn assert_openable(cwd: &Path, output: &[String], statuses: &[&str]) {
+    for line in output {
+        let content =
+            std::fs::read_to_string(cwd.join(line)).unwrap_or_else(|e| panic!("{line}: {e}"));
+        assert!(
+            statuses
+                .iter()
+                .any(|status| content.contains(&format!("Status: {status}\n"))),
+            "{line}: {content}"
+        );
+    }
+}
+
+#[test]
+fn adr0035_i1_i3_i4_i5_recursive_selection() {
+    let base = paths_tree();
+    let p = base.path();
+    // 主な作業ツリーを優先する。主な作業ツリーで対象でなければ、対象になる worktree を選ぶ
+    let proposed = ok(&run(p, &["proposed", "--recursive", "--paths"]));
+    assert_eq!(
+        proposed,
+        [
+            "zmain/docs/adr/0001-a.md",
+            "zmain/docs/adr/0002-both.md",
+            "a1/docs/adr/0003-only-a1.md",
+            "a1/docs/adr/0004-x.md",
+            "a1/docs/adr/0005-flip.md",
+        ]
+    );
+    assert_openable(p, &proposed, &["proposed"]);
+    // 一つの ADR が一行だけ。集合は --paths 無しと同じ
+    let plain = ok(&run(p, &["proposed", "--recursive"]));
+    assert_eq!(proposed.len(), plain.len());
+    let files = |lines: &[String]| -> BTreeSet<String> {
+        lines
+            .iter()
+            .map(|line| line.rsplit('/').next().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(files(&proposed), files(&plain));
+    // ステータスが worktree ごとに違う ADR は、パスがバイト順で最初の worktree
+    let list = ok(&run(p, &["list", "--recursive", "--paths"]));
+    assert_eq!(
+        list,
+        [
+            "zmain/docs/adr/0001-a.md",
+            "zmain/docs/adr/0002-both.md",
+            "a1/docs/adr/0003-only-a1.md",
+            "a1/docs/adr/0004-x.md",
+            "zmain/docs/adr/0005-flip.md",
+        ]
+    );
+    assert_openable(p, &list, &["proposed", "accepted-pending", "accepted"]);
+    assert_eq!(list.len(), ok(&run(p, &["list", "--recursive"])).len());
+    let unimplemented = ok(&run(p, &["unimplemented", "--recursive", "--paths"]));
+    assert_eq!(unimplemented, ["a2/docs/adr/0004-x.md"]);
+    assert_openable(p, &unimplemented, &["accepted-pending"]);
+    // 基準のディレクトリの外の worktree は .. を使う
+    let outer = TempDir::new().unwrap();
+    let q = outer.path();
+    init(&q.join("r/m"), &[("docs/adr/0001-a.md", "accepted")]);
+    git(
+        &q.join("r/m"),
+        &["worktree", "add", "-q", "../../wts/w1", "-b", "w1"],
+    );
+    write(&q.join("wts/w1"), "docs/adr/0002-b.md", "proposed");
+    let outside = ok(&run(&q.join("r"), &["proposed", "--recursive", "--paths"]));
+    assert_eq!(outside, ["../wts/w1/docs/adr/0002-b.md"]);
+    assert_openable(&q.join("r"), &outside, &["proposed"]);
+}
+
+#[test]
+fn adr0035_i6_dir_does_not_change_base() {
+    let base = TempDir::new().unwrap();
+    let p = base.path();
+    init(&p.join("sub/r"), &[("docs/adr/0001-a.md", "proposed")]);
+    let output = ok(&run(
+        p,
+        &["proposed", "--recursive", "--dir", "sub", "--paths"],
+    ));
+    assert_eq!(output, ["sub/r/docs/adr/0001-a.md"]);
+    assert_openable(p, &output, &["proposed"]);
+    let output = ok(&run(
+        &p.join("sub/r"),
+        &["proposed", "--recursive", "--dir", "..", "--paths"],
+    ));
+    assert_eq!(output, ["docs/adr/0001-a.md"]);
+}
+
+#[test]
+fn adr0035_i1_symlinked_current_directory_recursive() {
+    let base = TempDir::new().unwrap();
+    let p = base.path();
+    init(&p.join("real/r"), &[("docs/adr/0001-a.md", "proposed")]);
+    std::fs::create_dir_all(p.join("real/r/src")).unwrap();
+    let links = TempDir::new().unwrap();
+    let link = links.path().join("link");
+    std::os::unix::fs::symlink(p.join("real/r/src"), &link).unwrap();
+    let output = ok(&run(
+        &link,
+        &[
+            "proposed",
+            "--recursive",
+            "--dir",
+            p.join("real").to_str().unwrap(),
+            "--paths",
+        ],
+    ));
+    assert_eq!(output, ["../docs/adr/0001-a.md"]);
+    assert_openable(&link, &output, &["proposed"]);
+}
+
+#[test]
+fn adr0035_i8_invalid_arguments() {
+    let base = paths_tree();
+    let p = base.path().join("zmain");
+    for args in [
+        &["list", "--paths", "--status"][..],
+        &["list", "--status", "--paths"],
+        &["list", "--paths", "--paths"],
+        &["proposed", "--paths", "--status"],
+        &["proposed", "--paths", "--paths"],
+        &["unimplemented", "--paths", "--status"],
+        &["unimplemented", "--paths", "--paths"],
+        &["list", "--paths", "--recursive", "--status"],
+        &["proposed", "--paths", "--recursive", "--paths"],
+        &["unimplemented", "--paths", "--scope", ".", "--recursive"],
+        &["list", "--paths", "--dir", "."],
+        &["list", "--paths", "--depth", "1"],
+    ] {
+        let output = run(&p, args);
+        assert_eq!(output.status.code(), Some(64), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+}
