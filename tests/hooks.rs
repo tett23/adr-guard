@@ -640,6 +640,80 @@ mod listing {
     }
 
     #[test]
+    fn adr0035_i1_i2_paths_without_recursive() {
+        let dir = listing_repo();
+        let p = dir.path();
+        write(p, "src/main.rs", "fn main() {}\n");
+        let all = [
+            "docs/adr/0001-a.md",
+            "docs/adr/0002-b.md",
+            "docs/adr/0003-c.md",
+            "docs/adr/0004-d.md",
+            "docs/adr/0005-e.md",
+            "docs/adr/0006-f.md",
+            "docs/adr/0007-g.md",
+            "docs/server/adr/0001-a.md",
+        ];
+        let proposed = [
+            "docs/adr/0002-b.md",
+            "docs/adr/0007-g.md",
+            "docs/server/adr/0001-a.md",
+        ];
+        // リポジトリの根
+        assert_eq!(run(p, &["list", "--paths"]), (0, lines(&all)));
+        assert_eq!(run(p, &["proposed", "--paths"]), (0, lines(&proposed)));
+        // src/ では ../ から始まり、各パスが現在のディレクトリから開ける
+        let src = p.join("src");
+        let up: Vec<String> = proposed.iter().map(|path| format!("../{path}")).collect();
+        let up: Vec<&str> = up.iter().map(String::as_str).collect();
+        let (code, stdout) = run(&src, &["proposed", "--paths"]);
+        assert_eq!((code, stdout.as_str()), (0, lines(&up).as_str()));
+        for line in stdout.lines() {
+            assert!(src.join(line).is_file(), "{line}");
+        }
+        // docs/ の下では ./ を付けない
+        assert_eq!(
+            run(&p.join("docs"), &["proposed", "--paths"]),
+            (
+                0,
+                lines(&["adr/0002-b.md", "adr/0007-g.md", "server/adr/0001-a.md"])
+            )
+        );
+        // 対象が無ければ空
+        let empty = TempDir::new().unwrap();
+        git(empty.path(), &["init", "-q"]);
+        write(empty.path(), "README.md", "x\n");
+        assert_eq!(
+            run(empty.path(), &["proposed", "--paths"]),
+            (0, String::new())
+        );
+        assert_eq!(run(empty.path(), &["list", "--paths"]), (0, String::new()));
+    }
+
+    #[test]
+    fn adr0035_i1_symlinked_current_directory() {
+        let dir = listing_repo();
+        let p = dir.path();
+        write(p, "src/main.rs", "fn main() {}\n");
+        let link = TempDir::new().unwrap();
+        let link = link.path().join("link");
+        std::os::unix::fs::symlink(p.join("src"), &link).unwrap();
+        let (code, stdout) = run(&link, &["proposed", "--paths"]);
+        assert_eq!(code, 0);
+        assert_eq!(
+            stdout,
+            lines(&[
+                "../docs/adr/0002-b.md",
+                "../docs/adr/0007-g.md",
+                "../docs/server/adr/0001-a.md"
+            ])
+        );
+        for line in stdout.lines() {
+            assert!(link.join(line).is_file(), "{line}");
+        }
+    }
+
+    #[test]
     fn prints_nothing_without_adrs() {
         let dir = TempDir::new().unwrap();
         git(dir.path(), &["init", "-q"]);
@@ -2084,9 +2158,28 @@ mod unimplemented {
     }
 
     #[test]
+    fn adr0035_help_mentions_paths() {
+        let (_, stdout) = run(Path::new("."), &["--help"]);
+        for command in ["list", "proposed", "unimplemented"] {
+            assert!(
+                stdout.contains(&format!("adr-guard {command} [--status|--paths]")),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            stdout
+                .matches("--paths      対象の ADR のファイルのパスを、現在のディレクトリからの相対パスで1行ずつ出す。")
+                .count(),
+            3
+        );
+    }
+
+    #[test]
     fn adr0029_a2_help_mentions_scope() {
         let (_, stdout) = run(Path::new("."), &["--help"]);
-        assert!(stdout.contains("adr-guard unimplemented [--status] [--scope <ディレクトリ>]"));
+        assert!(
+            stdout.contains("adr-guard unimplemented [--status|--paths] [--scope <ディレクトリ>")
+        );
         assert!(
             stdout.contains(
                 "--scope <ディレクトリ>  指定ディレクトリ以下の実装待ちADRだけを一覧する。"

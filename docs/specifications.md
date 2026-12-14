@@ -68,7 +68,7 @@
 ### サブコマンド
 
 - オプションは、サブコマンドの後ろならどの位置に置いてもよい。同じオプションを2回付けた場合や、受け付けないオプションを付けた場合は引数の誤りとする。
-- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status] [--scope <ディレクトリ>] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed`、`unimplemented` に受け付けない引数が付いた場合（`--dir`、`--depth` を `--recursive` なしで付けた、`--scope` と `--recursive` を一緒に付けた、値を取るオプションの値が無いか `--` で始まる、`--depth` の値が0以上の整数でない、同じオプションが二つ以上あるを含む。[ADR 0033](adr/0033-list-adrs-across-repositories.md)）も同じ。
+- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed`、`unimplemented` に受け付けない引数が付いた場合（`--dir`、`--depth` を `--recursive` なしで付けた、`--scope` と `--recursive` を一緒に付けた、値を取るオプションの値が無いか `--` で始まる、`--depth` の値が0以上の整数でない、同じオプションが二つ以上ある、`--paths` と `--status` を一緒に付けたを含む。[ADR 0033](adr/0033-list-adrs-across-repositories.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）も同じ。
 - `adr-guard --version`、`adr-guard -V`（[ADR 0003](adr/0003-version-and-help-options.md)）
   - `adr-guard <Cargo.toml の version>` の1行を標準出力に表示し、終了コード0で終わる。
 - `adr-guard --help`、`adr-guard -h`（[ADR 0003](adr/0003-version-and-help-options.md)）
@@ -109,17 +109,20 @@
   - 最初に起点の `root` 行を出し、ほかのローカルADRの `adr` 行をパスの昇順で続ける。いずれも第4列以降は空欄である。ステータスは既存の新形式の小文字の値を使い、旧形式の未知の値は `unknown` とする。
   - その後に `edge` 行を、変更を記録した元のパス、変更の出現順、修正先の出現順で出す。第3列は空欄である。注記だけの変更は修正先を空欄にする。同じローカルADRや同じ位置の辺は到達経路にかかわらず一度だけ出す。
   - 検査に成功すると終了コード0を返す。索引を作れなかった場合、各方向の到達範囲に循環がある場合、起点が対象外の場合は理由を標準エラーに出し、標準出力を空にして終了コード1を返す。引数の誤りは終了コード64とする。
-- `adr-guard list [--status]`（[ADR 0005](adr/0005-list-and-proposed-subcommands.md)、[0007](adr/0007-list-status-option.md)）
+- `adr-guard list [--status|--paths]`（[ADR 0005](adr/0005-list-and-proposed-subcommands.md)、[0007](adr/0007-list-status-option.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）
   - 作業ツリーにあるすべてのADRのパスを、1行に1つずつ標準出力に出力し、終了コード0で終わる。
   - `--status` では、`<ステータス><タブ><パス>` の形で出力する。ステータスは元の値のまま。ステータスの行が無いか2つ以上あるADRはステータスを空にする（行はタブで始まる）。
-- `adr-guard proposed [--status]`（[ADR 0005](adr/0005-list-and-proposed-subcommands.md)、[0006](adr/0006-proposed-status-option.md)）
+  - `--paths` では、対象のADRのファイルのパスを、現在のディレクトリからの相対パスで1行に一つずつ出す（[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）。`--status` とは一緒に使えず、二つ以上付けても終了コード64。相対パスは、現在のディレクトリ（シンボリックリンクを解いたもの）から、worktree の根（シンボリックリンクを解いたもの）にリポジトリの根からのパスを足したファイルへの相対パスで、`..` を使い、`./` は付けない。ファイル自体のシンボリックリンクは解かない。
+- `adr-guard proposed [--status|--paths]`（[ADR 0005](adr/0005-list-and-proposed-subcommands.md)、[0006](adr/0006-proposed-status-option.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）
   - 作業ツリーにあるADRのうち、ステータスが提案のもののパスを、1行に1つずつ標準出力に出力し、終了コード0で終わる。
   - `--status` では、`<ステータス><タブ><パス>` の形で出力する。
+  - `--paths` では、対象のADRのファイルのパスを、現在のディレクトリからの相対パスで1行に一つずつ出す（[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）。`--status` とは一緒に使えず、二つ以上付けても終了コード64。相対パスは、現在のディレクトリ（シンボリックリンクを解いたもの）から、worktree の根（シンボリックリンクを解いたもの）にリポジトリの根からのパスを足したファイルへの相対パスで、`..` を使い、`./` は付けない。ファイル自体のシンボリックリンクは解かない。
   - ステータスの行がちょうど1つあり、その状態が Proposed のADRを対象とする（[ADR 0012](adr/0012-status-line-and-status-adt.md)）。
-- `adr-guard list|proposed|unimplemented --recursive [--dir <ディレクトリ>] [--depth <N>]`（[ADR 0033](adr/0033-list-adrs-across-repositories.md)）
+- `adr-guard list|proposed|unimplemented --recursive [--dir <ディレクトリ>] [--depth <N>]`（[ADR 0033](adr/0033-list-adrs-across-repositories.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）
   - 基準のディレクトリ（`--dir`、省けば現在のディレクトリ。シンボリックリンクならその先）から、ディレクトリを深さ優先で辿り、中に `.git`（ディレクトリかファイル）があるディレクトリをリポジトリの根として見つける。根の中と `.git` には入らず、基準のディレクトリより下のシンボリックリンクは辿らない。`--depth <N>` では、深さ（基準のディレクトリが0）が `N` のディレクトリの中は読まない。基準のディレクトリの祖先は調べない。
   - 見つけた根は、`git rev-parse --path-format=absolute --git-common-dir` の実体の絶対パスが同じなら一つのリポジトリとする。各リポジトリの `git worktree list --porcelain` の worktree（bare、ディレクトリの無いもの、`prunable` の行が付くものを除く。[ADR 0034](adr/0034-skip-prunable-worktrees.md)）で、`--recursive` なしと同じ規則で行を作り、まったく同じ行を一つにまとめる。
   - 出力は `<リポジトリの名前><タブ><--recursive なしの行>`。名前は、主な作業ツリー（最初の項目。bare でなく、ディレクトリがあるもの）が基準のディレクトリの下ならその相対パス、そうでなければ見つけた根の相対パスのうちバイト順で最初のもの。基準のディレクトリ自身は `.`。行は名前のバイト順、リポジトリの中ではパス、次にステータスのバイト順に並べる。
+  - `--paths` を付けると、行は `<リポジトリの名前><タブ>` を付けず、(リポジトリの名前, リポジトリの根からの ADR のパス) ごとに一行だけ、現在のディレクトリからの相対パスで出す（`--dir` は相対パスの基準を変えない）。出すファイルは、主な作業ツリー（最初の項目。bare でなく、ディレクトリがあり、`prunable` でないもの）にその ADR が対象として現れればそのファイル、そうでなければ、対象として現れる worktree のうち、パス（シンボリックリンクを解いたもの）がバイト順で最初のもののファイル。「対象として現れる」は、その worktree で `--recursive` なしで同じサブコマンドを動かしたときにその ADR の行が出ること。行は名前のバイト順、次にリポジトリの根からのパスのバイト順に並べる。`--scope` との併用は引き続き終了コード64。
   - 基準のディレクトリが無いかディレクトリでなければ、`<サブコマンド>: <--dir の値>: ` と理由を出して終了コード1。根で `git rev-parse` か `git worktree list` が失敗すれば `<サブコマンド>: <根>: リポジトリを読めませんでした`、worktree で ADR を列挙できなければ `<サブコマンド>: <worktree>: ADRを列挙できませんでした` を出してほかを続け、最後に終了コード1。失敗が無ければ、該当が無くても終了コード0。
 - `adr-guard links [--fix [--include-committed]]`（[ADR 0009](adr/0009-require-links-for-adr-references.md)）
   - 作業ツリーの `.md`（`list` と同じ列挙）にある、リンクの無いADRの参照を `<パス>:<行>: ADR <番号> にリンクがありません` の形で、修飾子の付いた参照の誤りを上の文で、標準エラーに表示する。1件でもあれば修正の方法を表示して終了コード1、無ければ終了コード0で終わる。
@@ -127,9 +130,10 @@
   - `--include-committed`（`--fix` と一緒にだけ使える）では、コミット済みのADRも書きかえる。
 - `adr-guard check-status`（[ADR 0012](adr/0012-status-line-and-status-adt.md)）
   - 作業ツリーのすべてのADR（`.md`）のステータス行がちょうど1つあるか、予約した `Status: superseded [` と `Status: superseded-pending [` で始まる行が新形式の構文に従うかを検査し、違反を `check-status: ` に続けて標準エラーに表示する。違反があれば終了コード1、無ければ終了コード0で終わる。
-- `adr-guard unimplemented [--status] [--scope <ディレクトリ>]`（[ADR 0016](adr/0016-accepted-not-implemented-status.md)、[ADR 0029](adr/0029-scope-unimplemented-adrs.md)）
+- `adr-guard unimplemented [--status|--paths] [--scope <ディレクトリ>]`（[ADR 0016](adr/0016-accepted-not-implemented-status.md)、[ADR 0029](adr/0029-scope-unimplemented-adrs.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）
   - ステータスの行がちょうど1つあり、その状態が AcceptedNotImplemented か SupersededPending（[ADR 0025](adr/0025-extend-canonical-status-amendments.md)）のADRのパスを、1行に1つずつ標準出力に出力し、終了コード0で終わる。
   - `--status` では、`<ステータス><タブ><パス>` の形で出力する。ステータスは元の値のまま。
+  - `--paths` では、対象のADRのファイルのパスを、現在のディレクトリからの相対パスで1行に一つずつ出す（[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）。`--status` とは一緒に使えず、二つ以上付けても終了コード64。相対パスは、現在のディレクトリ（シンボリックリンクを解いたもの）から、worktree の根（シンボリックリンクを解いたもの）にリポジトリの根からのパスを足したファイルへの相対パスで、`..` を使い、`./` は付けない。ファイル自体のシンボリックリンクは解かない。
   - `--scope <ディレクトリ>` は呼び出し元からの相対パスか絶対パスで指定する。作業ツリー内の指定ディレクトリ以下にある ADR を、パスの構成要素で絞って従来と同じ順に出力する。`--status` と併用できる。
   - 範囲が存在しない、ディレクトリでない、シンボリックリンクを経由する、または作業ツリーの外にある場合は、対象と理由を標準エラーに出し、標準出力を空にして終了コード 1 とする。`--scope` の値がないか、オプションが重複する場合は終了コード 64 とする。有効な範囲に該当する ADR がない場合は、標準出力を空にして終了コード 0 とする。
 - `adr-guard check-numbers`（[ADR 0018](adr/0018-repair-duplicate-adr-numbers.md)）

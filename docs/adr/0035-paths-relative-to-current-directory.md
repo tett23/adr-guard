@@ -1,6 +1,6 @@
 # ADR 0035: 一覧のサブコマンドに、現在のディレクトリからの ADR のパスだけを出す `--paths` を足す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
