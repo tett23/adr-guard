@@ -68,7 +68,7 @@
 ### サブコマンド
 
 - オプションは、サブコマンドの後ろならどの位置に置いてもよい。同じオプションを2回付けた場合や、受け付けないオプションを付けた場合は引数の誤りとする。
-- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status]|proposed [--status]|unimplemented [--status] [--scope <ディレクトリ>]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed` に `--status` 以外の引数が付いた場合も同じ。
+- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status] [--scope <ディレクトリ>] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed`、`unimplemented` に受け付けない引数が付いた場合（`--dir`、`--depth` を `--recursive` なしで付けた、`--scope` と `--recursive` を一緒に付けた、値を取るオプションの値が無いか `--` で始まる、`--depth` の値が0以上の整数でない、同じオプションが二つ以上あるを含む。[ADR 0033](adr/0033-list-adrs-across-repositories.md)）も同じ。
 - `adr-guard --version`、`adr-guard -V`（[ADR 0003](adr/0003-version-and-help-options.md)）
   - `adr-guard <Cargo.toml の version>` の1行を標準出力に表示し、終了コード0で終わる。
 - `adr-guard --help`、`adr-guard -h`（[ADR 0003](adr/0003-version-and-help-options.md)）
@@ -116,6 +116,11 @@
   - 作業ツリーにあるADRのうち、ステータスが提案のもののパスを、1行に1つずつ標準出力に出力し、終了コード0で終わる。
   - `--status` では、`<ステータス><タブ><パス>` の形で出力する。
   - ステータスの行がちょうど1つあり、その状態が Proposed のADRを対象とする（[ADR 0012](adr/0012-status-line-and-status-adt.md)）。
+- `adr-guard list|proposed|unimplemented --recursive [--dir <ディレクトリ>] [--depth <N>]`（[ADR 0033](adr/0033-list-adrs-across-repositories.md)）
+  - 基準のディレクトリ（`--dir`、省けば現在のディレクトリ。シンボリックリンクならその先）から、ディレクトリを深さ優先で辿り、中に `.git`（ディレクトリかファイル）があるディレクトリをリポジトリの根として見つける。根の中と `.git` には入らず、基準のディレクトリより下のシンボリックリンクは辿らない。`--depth <N>` では、深さ（基準のディレクトリが0）が `N` のディレクトリの中は読まない。基準のディレクトリの祖先は調べない。
+  - 見つけた根は、`git rev-parse --path-format=absolute --git-common-dir` の実体の絶対パスが同じなら一つのリポジトリとする。各リポジトリの `git worktree list --porcelain` の worktree（bare とディレクトリの無いものを除く）で、`--recursive` なしと同じ規則で行を作り、まったく同じ行を一つにまとめる。
+  - 出力は `<リポジトリの名前><タブ><--recursive なしの行>`。名前は、主な作業ツリー（最初の項目。bare でなく、ディレクトリがあるもの）が基準のディレクトリの下ならその相対パス、そうでなければ見つけた根の相対パスのうちバイト順で最初のもの。基準のディレクトリ自身は `.`。行は名前のバイト順、リポジトリの中ではパス、次にステータスのバイト順に並べる。
+  - 基準のディレクトリが無いかディレクトリでなければ、`<サブコマンド>: <--dir の値>: ` と理由を出して終了コード1。根で `git rev-parse` か `git worktree list` が失敗すれば `<サブコマンド>: <根>: リポジトリを読めませんでした`、worktree で ADR を列挙できなければ `<サブコマンド>: <worktree>: ADRを列挙できませんでした` を出してほかを続け、最後に終了コード1。失敗が無ければ、該当が無くても終了コード0。
 - `adr-guard links [--fix [--include-committed]]`（[ADR 0009](adr/0009-require-links-for-adr-references.md)）
   - 作業ツリーの `.md`（`list` と同じ列挙）にある、リンクの無いADRの参照を `<パス>:<行>: ADR <番号> にリンクがありません` の形で、修飾子の付いた参照の誤りを上の文で、標準エラーに表示する。1件でもあれば修正の方法を表示して終了コード1、無ければ終了コード0で終わる。
   - `--fix` では、コミット済みのADR（ADRのパスにあって `HEAD` に存在するもの）を除いて、参照をリンクに置きかえ、修飾子の付いたリンクを直す。直せない誤り（修飾子の参照先が無いもの）は報告し、終了コード1で終わる。コミット済みのADRに参照が残れば終了コード1で終わる。

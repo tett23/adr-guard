@@ -39,6 +39,7 @@ adr-guard は、この規則をgitのpre-commit hook、Claude CodeとCodexのhoo
 | `adr-guard list [--status]` | 作業ツリーにあるADR（未コミットのものも含む）のパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する（ステータスの行が無ければステータスは空） |
 | `adr-guard proposed [--status]` | ステータスが提案（`提案…` か `Proposed`）のADRのパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する |
 | `adr-guard unimplemented [--status] [--scope <ディレクトリ>]` | ステータスが `accepted-pending`、`superseded-pending`、または `採択（未実装）`（か `Accepted (not implemented)`）の、採択されたがまだ実装されていないADRのパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する。`--scope` は指定ディレクトリ以下に絞る。作業ツリー外、存在しないディレクトリ、通常ファイル、シンボリックリンク経由の指定は終了コード 1。オプションの値の欠落や重複は 64（[ADR 0029](docs/adr/0029-scope-unimplemented-adrs.md)） |
+| `adr-guard list\|proposed\|unimplemented --recursive [--dir <ディレクトリ>] [--depth <N>]` | ディレクトリ（省けば現在のディレクトリ）の下のリポジトリを探し、各リポジトリのすべての worktree の ADR を、重複を除いて `<リポジトリ><タブ><行>` で一覧する。`--depth` で探す深さを限る（[ADR 0033](docs/adr/0033-list-adrs-across-repositories.md)） |
 | `adr-guard links [--fix [--include-committed]]` | 作業ツリーの `.md` にある、リンクの無いADRの参照と、修飾子の付いた参照の誤りを報告する。`--fix` でリンクに置きかえ、修飾子の付いたリンクを直す（コミット済みのADRは `--include-committed` を付けたときだけ） |
 | `adr-guard check-status` | 作業ツリーのすべてのADRについて、ステータスの行がちょうど1つあるかと、新形式の修正先JSONの構文を検査する |
 | `adr-guard check-numbers` | 各ADRのディレクトリの直下で、同じ番号のADRが2つ以上ないかを検査する |

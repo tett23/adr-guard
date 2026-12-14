@@ -1,0 +1,233 @@
+//! ディレクトリの下のリポジトリの ADR をまとめて一覧する（ADR 0033）。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::{adr_paths, git, status, work_tree_files_in};
+
+/// `--recursive` のオプション。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options<'a> {
+    /// 基準のディレクトリ（`--dir`）。省いたときは現在のディレクトリ
+    pub dir: Option<&'a str>,
+    /// 探す深さの上限（`--depth`）。省いたときは上限なし
+    pub depth: Option<usize>,
+}
+
+/// リポジトリの根（`.git` がディレクトリかファイルとしてあるディレクトリ）か。
+fn is_root(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".git")).is_ok()
+}
+
+/// 基準のディレクトリから深さ優先で辿り、見つけたリポジトリの根。根の中には入らず、
+/// シンボリックリンクは辿らない。深さが上限のディレクトリの中は読まない。
+fn find_roots(dir: &Path, depth: usize, limit: Option<usize>) -> Vec<PathBuf> {
+    if is_root(dir) {
+        return vec![dir.to_path_buf()];
+    }
+    if limit.is_some_and(|limit| depth >= limit) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| entry.file_name() != ".git")
+        .map(|entry| entry.path())
+        .collect();
+    children.sort();
+    children
+        .iter()
+        .flat_map(|child| find_roots(child, depth + 1, limit))
+        .collect()
+}
+
+/// `git worktree list --porcelain` の項目。
+struct Worktree {
+    path: PathBuf,
+    bare: bool,
+}
+
+fn worktrees(root: &Path) -> Option<Vec<Worktree>> {
+    let output = git(&["worktree", "list", "--porcelain"], root)?;
+    let text = String::from_utf8_lossy(&output);
+    Some(
+        text.split("\n\n")
+            .filter_map(|block| {
+                let mut lines = block.lines();
+                let path = lines.next()?.strip_prefix("worktree ")?;
+                Some(Worktree {
+                    path: PathBuf::from(path),
+                    bare: block.lines().any(|line| line == "bare"),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn common_dir(root: &Path) -> Option<PathBuf> {
+    let output = git(
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        root,
+    )?;
+    PathBuf::from(String::from_utf8_lossy(&output).trim())
+        .canonicalize()
+        .ok()
+}
+
+/// 基準のディレクトリからの相対パス。基準のディレクトリの下になければ None。空なら `.`。
+fn relative(base: &Path, path: &Path) -> Option<String> {
+    let rest = path.strip_prefix(base).ok()?.to_string_lossy().into_owned();
+    Some(if rest.is_empty() {
+        ".".to_owned()
+    } else {
+        rest
+    })
+}
+
+/// 見つけた一つのリポジトリ。
+struct Repository {
+    roots: Vec<PathBuf>,
+    worktrees: Vec<Worktree>,
+}
+
+impl Repository {
+    fn name(&self, base: &Path) -> String {
+        let main = self
+            .worktrees
+            .first()
+            .filter(|worktree| !worktree.bare)
+            .and_then(|worktree| worktree.path.canonicalize().ok())
+            .and_then(|path| relative(base, &path));
+        main.unwrap_or_else(|| {
+            self.roots
+                .iter()
+                .filter_map(|root| relative(base, root))
+                .min()
+                .unwrap_or_else(|| ".".to_owned())
+        })
+    }
+}
+
+/// 一つの作業ツリーの ADR の（パス、ステータスの元の値）。列挙できなければ None。
+fn entries(
+    dir: &Path,
+    include: &impl Fn(Option<&status::StatusLine>) -> bool,
+) -> Option<Vec<(String, String)>> {
+    let (root, files) = work_tree_files_in(dir)?;
+    Some(
+        adr_paths(&files)
+            .into_iter()
+            .filter_map(|path| {
+                let content = std::fs::read(root.join(&path))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let line = status::status(&content);
+                include(line.as_ref())
+                    .then(|| (path, line.map_or(String::new(), |line| line.raw.to_owned())))
+            })
+            .collect(),
+    )
+}
+
+/// `<サブコマンド> --recursive` を実行する。
+pub fn run(
+    command: &str,
+    with_status: bool,
+    options: &Options,
+    include: impl Fn(Option<&status::StatusLine>) -> bool,
+) -> ExitCode {
+    let given = options.dir.unwrap_or(".");
+    let base = match Path::new(given).canonicalize() {
+        Ok(base) if base.is_dir() => base,
+        Ok(_) => {
+            eprintln!("{command}: {given}: ディレクトリではありません");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("{command}: {given}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut failed = false;
+    let mut repositories: BTreeMap<PathBuf, Repository> = BTreeMap::new();
+    for root in find_roots(&base, 0, options.depth) {
+        let root = root.canonicalize().unwrap_or(root);
+        let Some(common) = common_dir(&root) else {
+            eprintln!(
+                "{command}: {}: リポジトリを読めませんでした",
+                root.display()
+            );
+            failed = true;
+            continue;
+        };
+        if let Some(repository) = repositories.get_mut(&common) {
+            repository.roots.push(root);
+            continue;
+        }
+        let Some(worktrees) = worktrees(&root) else {
+            eprintln!(
+                "{command}: {}: リポジトリを読めませんでした",
+                root.display()
+            );
+            failed = true;
+            continue;
+        };
+        repositories.insert(
+            common,
+            Repository {
+                roots: vec![root],
+                worktrees,
+            },
+        );
+    }
+
+    let mut lines: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    for repository in repositories.values() {
+        let name = repository.name(&base);
+        let collected = lines.entry(name).or_default();
+        for worktree in repository
+            .worktrees
+            .iter()
+            .filter(|worktree| !worktree.bare && worktree.path.is_dir())
+        {
+            match entries(&worktree.path, &include) {
+                Some(found) => collected.extend(
+                    found
+                        .into_iter()
+                        .map(|(path, raw)| (path, if with_status { raw } else { String::new() })),
+                ),
+                None => {
+                    eprintln!(
+                        "{command}: {}: ADRを列挙できませんでした",
+                        worktree.path.display()
+                    );
+                    failed = true;
+                }
+            }
+        }
+    }
+
+    let out: String = lines
+        .iter()
+        .flat_map(|(name, entries)| {
+            entries.iter().map(move |(path, raw)| {
+                if with_status {
+                    format!("{name}\t{raw}\t{path}\n")
+                } else {
+                    format!("{name}\t{path}\n")
+                }
+            })
+        })
+        .collect();
+    let _ = std::io::stdout().lock().write_all(out.as_bytes());
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
