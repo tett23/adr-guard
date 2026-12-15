@@ -191,7 +191,7 @@ fn adr0039_i2_broken_links_repair_and_ambiguity() {
 
 Status: accepted
 
-存在する: [ADR 0001](0001-new.md#ok) と [図](https://example.com/x.png) と [連絡](mailto:a@example.com) と [節](#sec)
+存在する: [ADR 0001](0001-new.md#ok) と ![既存図](../assets/diagram.png) と [図](https://example.com/x.png) と [連絡](mailto:a@example.com) と [節](#sec)
 修復可能ADR: [ADR 0001](0001-old.md#sec) と [sub ADR 0003](0003-old.md#s)
 連続修復: [ADR 0001](0001-new.md)、[0002](0002-old.md#h)
 非ADR画像: ![図](old/diagram.png#v1)
@@ -215,7 +215,9 @@ Status: accepted
     assert!(stdout.is_empty(), "{stdout}");
 
     let after = read(p, doc_path);
-    assert!(after.contains("存在する: [ADR 0001](0001-new.md#ok)"));
+    assert!(
+        after.contains("存在する: [ADR 0001](0001-new.md#ok) と ![既存図](../assets/diagram.png)")
+    );
     assert!(after.contains(
         "修復可能ADR: [ADR 0001](0001-new.md#sec) と [sub ADR 0003](../sub/adr/0003-sub.md#s)"
     ));
