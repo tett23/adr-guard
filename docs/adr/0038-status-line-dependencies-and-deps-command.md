@@ -1,6 +1,6 @@
 # ADR 0038: ステータス行に依存 ADR を記録し、`deps` で依存順を計算する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

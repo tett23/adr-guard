@@ -1,6 +1,6 @@
 # ADR 0039: コミット済み ADR の本文を修正する `fix` サブコマンドを追加する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
