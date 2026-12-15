@@ -1,4 +1,4 @@
-//! ADRのステータスにある修正をたどり、関連するADRを一覧する（ADR 0023、0030、0031）。
+//! ADRのステータスにある修正をたどり、関連するADRを一覧する（ADR 0023、0030、0031、0036）。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -6,6 +6,14 @@ use std::process::ExitCode;
 
 use crate::revisions;
 use crate::status::{self, Change, Kind, Status, Target};
+
+/// `trace` がたどる向き（ADR 0030、0036）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Reverse,
+    Both,
+}
 
 #[derive(Clone)]
 struct Edge {
@@ -35,6 +43,7 @@ struct Frame {
     next: usize,
     /// 各祖先の後に兄弟の枝があるか。
     later_siblings: Vec<bool>,
+    depth: usize,
 }
 
 struct Document {
@@ -178,20 +187,42 @@ struct Step<'a> {
     already_seen: bool,
 }
 
+struct WalkOptions {
+    reverse: bool,
+    max_depth: Option<usize>,
+    root_has_later_siblings: bool,
+}
+
+impl WalkOptions {
+    fn simple(reverse: bool) -> Self {
+        Self {
+            reverse,
+            max_depth: None,
+            root_has_later_siblings: false,
+        }
+    }
+}
+
 fn walk(
     start: &str,
-    reverse: bool,
+    options: WalkOptions,
     edges_at: impl Fn(&str) -> Result<Vec<Edge>, String>,
     mut visit: impl FnMut(Step<'_>),
 ) -> Result<HashSet<String>, String> {
     let mut seen = HashSet::from([start.to_owned()]);
     let mut ancestors = seen.clone();
-    let mut stack = vec![Frame {
-        path: start.to_owned(),
-        edges: edges_at(start)?,
-        next: 0,
-        later_siblings: Vec::new(),
-    }];
+    let start_edges = edges_at(start)?;
+    let mut stack = if options.max_depth == Some(0) {
+        Vec::new()
+    } else {
+        vec![Frame {
+            path: start.to_owned(),
+            edges: start_edges,
+            next: 0,
+            later_siblings: Vec::new(),
+            depth: 0,
+        }]
+    };
     while let Some(frame) = stack.last_mut() {
         if frame.next == frame.edges.len() {
             ancestors.remove(&frame.path);
@@ -199,9 +230,10 @@ fn walk(
             continue;
         }
         let edge = &frame.edges[frame.next];
-        let last = frame.next + 1 == frame.edges.len();
+        let last = frame.next + 1 == frame.edges.len()
+            && !(frame.depth == 0 && options.root_has_later_siblings);
         frame.next += 1;
-        let (destination, next) = if reverse {
+        let (destination, next) = if options.reverse {
             (Some(edge.source.as_str()), Some(edge.source.as_str()))
         } else {
             (edge.target.as_deref(), edge.local_target())
@@ -218,7 +250,10 @@ fn walk(
             last,
             already_seen,
         });
-        if let Some(next_path) = next.filter(|_| !already_seen) {
+        let next_depth = frame.depth + 1;
+        if let Some(next_path) = next
+            .filter(|_| !already_seen && options.max_depth.is_none_or(|limit| next_depth < limit))
+        {
             let mut later_siblings = frame.later_siblings.clone();
             later_siblings.push(!last);
             ancestors.insert(next_path.clone());
@@ -227,66 +262,81 @@ fn walk(
                 path: next_path,
                 next: 0,
                 later_siblings,
+                depth: next_depth,
             });
         }
     }
     Ok(seen)
 }
 
+fn append_step(output: &mut String, graph: bool, reverse: bool, step: Step<'_>) {
+    let edge = step.edge;
+    if graph {
+        for later in step.later_siblings {
+            output.push_str(if *later { "│   " } else { "    " });
+        }
+        output.push_str(if step.last {
+            "└── "
+        } else {
+            "├── "
+        });
+        output.push_str(&escape(edge.part.as_deref().unwrap_or("(範囲指定なし)")));
+        match (step.destination, edge.kind, &edge.note) {
+            (None, _, note) => {
+                output.push_str(": ");
+                output.push_str(&escape(note.as_deref().unwrap_or_default()));
+            }
+            (Some(target), kind, note) => {
+                output.push_str(if reverse { " <- " } else { " -> " });
+                output.push_str(&escape(target));
+                if kind == Kind::Supplement {
+                    output.push_str(" (補足)");
+                }
+                if let Some(note) = note {
+                    output.push_str(&format!(" ({})", escape(note)));
+                }
+            }
+        }
+        if step.already_seen {
+            output.push_str(" [表示済み]");
+        }
+        output.push('\n');
+    } else {
+        output.push_str(&format!(
+            "edge\t{}\t{}\t{}\t{}\t{}\n",
+            escape(&edge.source),
+            escape(edge.target.as_deref().unwrap_or("")),
+            escape(edge.part.as_deref().unwrap_or("")),
+            edge.kind.name(),
+            escape(edge.note.as_deref().unwrap_or("")),
+        ));
+    }
+}
+
 fn render(
     start: &str,
     graph: bool,
-    reverse: bool,
-    edges_at: impl Fn(&str) -> Result<Vec<Edge>, String>,
+    passes: &[(bool, bool)],
+    max_depth: Option<usize>,
+    edges_at: impl Fn(&str, bool) -> Result<Vec<Edge>, String>,
 ) -> Result<String, String> {
     let mut output = if graph {
         format!("{}\n", escape(start))
     } else {
         format!("root\t\t{}\t\t\t\n", escape(start))
     };
-    walk(start, reverse, edges_at, |step| {
-        let edge = step.edge;
-        if graph {
-            for later in step.later_siblings {
-                output.push_str(if *later { "│   " } else { "    " });
-            }
-            output.push_str(if step.last {
-                "└── "
-            } else {
-                "├── "
-            });
-            output.push_str(&escape(edge.part.as_deref().unwrap_or("(範囲指定なし)")));
-            match (step.destination, edge.kind, &edge.note) {
-                (None, _, note) => {
-                    output.push_str(": ");
-                    output.push_str(&escape(note.as_deref().unwrap_or_default()));
-                }
-                (Some(target), kind, note) => {
-                    output.push_str(if reverse { " <- " } else { " -> " });
-                    output.push_str(&escape(target));
-                    if kind == Kind::Supplement {
-                        output.push_str(" (補足)");
-                    }
-                    if let Some(note) = note {
-                        output.push_str(&format!(" ({})", escape(note)));
-                    }
-                }
-            }
-            if step.already_seen {
-                output.push_str(" [表示済み]");
-            }
-            output.push('\n');
-        } else {
-            output.push_str(&format!(
-                "edge\t{}\t{}\t{}\t{}\t{}\n",
-                escape(&edge.source),
-                escape(edge.target.as_deref().unwrap_or("")),
-                escape(edge.part.as_deref().unwrap_or("")),
-                edge.kind.name(),
-                escape(edge.note.as_deref().unwrap_or("")),
-            ));
-        }
-    })?;
+    for &(reverse, root_has_later_siblings) in passes {
+        walk(
+            start,
+            WalkOptions {
+                reverse,
+                max_depth,
+                root_has_later_siblings,
+            },
+            |path| edges_at(path, reverse),
+            |step| append_step(&mut output, graph, reverse, step),
+        )?;
+    }
     Ok(output)
 }
 
@@ -303,13 +353,13 @@ fn context(root: &Path, start: &str, adrs: &[String]) -> Result<String, String> 
     };
     let forward = walk(
         start,
-        false,
+        WalkOptions::simple(false),
         |path| Ok(index.edges_at(path, false)),
         &mut record,
     )?;
     let reverse = walk(
         start,
-        true,
+        WalkOptions::simple(true),
         |path| Ok(index.edges_at(path, true)),
         &mut record,
     )?;
@@ -388,16 +438,23 @@ fn run_from_adr(
 }
 
 /// 作業ツリーにあるADRの修正関係を表示する。
-pub fn run(path: &str, graph: bool, reverse: bool) -> ExitCode {
+pub fn run(path: &str, graph: bool, direction: Direction, max_depth: Option<usize>) -> ExitCode {
     run_from_adr("trace", path, |root, start, adrs| {
-        if reverse {
-            let index = index(root, adrs)?;
-            render(start, graph, true, |path| Ok(index.edges_at(path, true)))
-        } else {
-            render(start, graph, false, |path| {
+        if direction == Direction::Forward {
+            return render(start, graph, &[(false, false)], max_depth, |path, _| {
                 read_document(root, path, adrs).map(|document| document.edges)
-            })
+            });
         }
+        let index = index(root, adrs)?;
+        let passes: Vec<(bool, bool)> = if direction == Direction::Both {
+            let has_forward = !index.edges_at(start, false).is_empty();
+            vec![(true, has_forward), (false, false)]
+        } else {
+            vec![(true, false)]
+        };
+        render(start, graph, &passes, max_depth, |path, reverse| {
+            Ok(index.edges_at(path, reverse))
+        })
     })
 }
 
