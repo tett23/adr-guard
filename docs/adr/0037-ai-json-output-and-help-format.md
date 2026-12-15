@@ -1,6 +1,6 @@
 # ADR 0037: 全サブコマンドに `--ai` の JSON 出力とヘルプの `--human` を追加する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
