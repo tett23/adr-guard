@@ -511,6 +511,8 @@ pub fn has_subcommand(name: &str) -> bool {
     find_spec(name).is_some()
 }
 
+const SUMMARY: &str = "コミット済みの ADR と監査・計測の記録を変更できないように保護し、ステータス遷移やリンクを検査するツール。";
+
 /// `adr-guard help --ai` が出力する JSON オブジェクトを組み立てる。
 pub fn help_json(version: &str) -> Value {
     let subcommands: Vec<Value> = subcommand_specs()
@@ -523,7 +525,7 @@ pub fn help_json(version: &str) -> Value {
         "ok": true,
         "name": "adr-guard",
         "version": version,
-        "summary": "コミット済みの ADR と監査・計測の記録を変更できないように保護し、ステータス遷移やリンクを検査するツール。",
+        "summary": SUMMARY,
         "concepts": {
             "adr_directories": links::ADR_DIR_NAMES,
             "record_directories": ["audit", "audits", "benchmark", "benchmarks"],
@@ -614,4 +616,31 @@ pub fn subcommand_help_human(version: &str, name: &str) -> Option<String> {
     let codes: Vec<String> = spec.exit_codes.iter().map(ToString::to_string).collect();
     let _ = writeln!(out, "\n終了コード: {}", codes.join(", "));
     Some(out)
+}
+
+/// 引数なしで起動したときの概要とサブコマンド一覧を組み立てる（ADR 0041）。
+pub fn overview_human(version: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "adr-guard {version}");
+    let _ = writeln!(out, "{SUMMARY}");
+    let _ = writeln!(out, "\n使い方: adr-guard <サブコマンド> [オプション]");
+    let specs = subcommand_specs();
+    let rows: Vec<(String, &str)> = specs
+        .iter()
+        .map(|spec| {
+            let label = if spec.aliases.is_empty() {
+                spec.name.to_string()
+            } else {
+                format!("{} ({})", spec.name, spec.aliases.join(", "))
+            };
+            (label, spec.description)
+        })
+        .collect();
+    append_labeled_section(&mut out, "サブコマンド", &rows);
+    let _ = writeln!(out, "\n詳しいヘルプ:");
+    let _ = writeln!(out, "  adr-guard help");
+    let _ = writeln!(out, "  adr-guard help --ai");
+    let _ = writeln!(out, "  adr-guard help <subcommand>");
+    let _ = writeln!(out, "  adr-guard help <subcommand> --ai");
+    out
 }

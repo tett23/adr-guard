@@ -1,6 +1,6 @@
 # ADR 0041: 引数なしで起動したときにサブコマンドと `help` を案内する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
