@@ -70,7 +70,7 @@ fn check_document(
         before = AdrState::Present(state);
     }
     let result = status::parse_canonical_line(line).and_then(|next| {
-        match status::classify(before, AdrState::Present(next)) {
+        match status::classify(before, AdrState::Present(next.status)) {
             Classification::Unclassified => Err(format!(
                 "許可されていない状態遷移: {previous} -> {}",
                 after.raw

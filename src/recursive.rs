@@ -120,11 +120,18 @@ impl Repository {
     }
 }
 
-/// 一つの作業ツリーの ADR の（パス、ステータスの元の値）。列挙できなければ None。
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct Entry {
+    path: String,
+    status: Option<String>,
+    depends: Vec<String>,
+}
+
+/// 一つの作業ツリーの ADR の（パス、ステータスの元の値、依存一覧）。列挙できなければ None。
 fn entries(
     dir: &Path,
     include: &impl Fn(Option<&status::StatusLine>) -> bool,
-) -> Option<Vec<(String, Option<String>)>> {
+) -> Option<Vec<Entry>> {
     let (root, files) = work_tree_files_in(dir)?;
     Some(
         adr_paths(&files)
@@ -134,7 +141,18 @@ fn entries(
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default();
                 let line = status::status(&content);
-                include(line.as_ref()).then(|| (path, line.map(|line| line.raw.to_owned())))
+                include(line.as_ref()).then(|| match line {
+                    Some(line) => Entry {
+                        path,
+                        status: Some(line.raw.to_owned()),
+                        depends: line.depends,
+                    },
+                    None => Entry {
+                        path,
+                        status: None,
+                        depends: Vec::new(),
+                    },
+                })
             })
             .collect(),
     )
@@ -200,7 +218,7 @@ pub fn run(
         );
     }
 
-    let mut lines: BTreeMap<String, BTreeSet<(String, Option<String>)>> = BTreeMap::new();
+    let mut lines: BTreeMap<String, BTreeSet<Entry>> = BTreeMap::new();
     // --paths: (リポジトリの名前, ADR のパス) ごとに選んだ worktree。主な作業ツリーを優先し、
     // なければパスがバイト順で最初のもの (ADR 0035)
     let mut chosen: BTreeMap<(String, String), (bool, PathBuf)> = BTreeMap::new();
@@ -219,24 +237,28 @@ pub fn run(
                         .path
                         .canonicalize()
                         .unwrap_or_else(|_| worktree.path.clone());
-                    for (path, _) in &found {
+                    for entry in &found {
                         let candidate = (index != 0, canonical.clone());
                         chosen
-                            .entry((name.clone(), path.clone()))
+                            .entry((name.clone(), entry.path.clone()))
                             .and_modify(|current| {
                                 *current = (*current).clone().min(candidate.clone())
                             })
                             .or_insert(candidate);
                     }
-                    collected.extend(found.into_iter().map(|(path, raw)| {
-                        let stored = if !with_status {
-                            None
+                    collected.extend(found.into_iter().map(|entry| {
+                        let (status, depends) = if !with_status {
+                            (None, Vec::new())
                         } else if ai {
-                            raw
+                            (entry.status, entry.depends)
                         } else {
-                            Some(raw.unwrap_or_default())
+                            (Some(entry.status.unwrap_or_default()), Vec::new())
                         };
-                        (path, stored)
+                        Entry {
+                            path: entry.path,
+                            status,
+                            depends,
+                        }
                     }));
                 }
                 None => {
@@ -270,17 +292,18 @@ pub fn run(
             lines
                 .iter()
                 .flat_map(|(name, entries)| {
-                    entries.iter().map(move |(path, raw)| {
+                    entries.iter().map(move |entry| {
                         if with_status {
                             json!({
                                 "repository": name,
-                                "path": path,
-                                "status": raw,
+                                "path": entry.path,
+                                "status": entry.status,
+                                "depends": entry.depends,
                             })
                         } else {
                             json!({
                                 "repository": name,
-                                "path": path,
+                                "path": entry.path,
                             })
                         }
                     })
@@ -311,11 +334,15 @@ pub fn run(
         lines
             .iter()
             .flat_map(|(name, entries)| {
-                entries.iter().map(move |(path, raw)| {
+                entries.iter().map(move |entry| {
                     if with_status {
-                        format!("{name}\t{}\t{path}\n", raw.as_deref().unwrap_or(""))
+                        format!(
+                            "{name}\t{}\t{}\n",
+                            entry.status.as_deref().unwrap_or(""),
+                            entry.path
+                        )
                     } else {
-                        format!("{name}\t{path}\n")
+                        format!("{name}\t{}\n", entry.path)
                     }
                 })
             })

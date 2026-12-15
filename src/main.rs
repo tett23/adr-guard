@@ -10,6 +10,7 @@
 //!   `--recursive` では、ディレクトリの下のリポジトリの全 worktree をまとめて一覧する（ADR 0033）。
 //! - `adr-guard unimplemented [--status|--paths] [--scope <ディレクトリ>]`: 採択して実装を待つADRを一覧する（ADR 0016、0025、0029）。
 //! - `adr-guard context <path>`: ADRの前後の修正関係を一覧する（ADR 0031）。
+//! - `adr-guard deps [<path>]`: ADRの依存関係をたどり、依存順や依存グラフを表示する（ADR 0038）。
 //! - `adr-guard check-numbers`、`adr-guard renumber [--dry-run]`: ADRの番号の重複を検査・修復する（ADR 0018）。
 //! - `adr-guard links [--fix [--include-committed]] [--commits]`: リンクの無いADRの参照とコミットハッシュを検査・修正する（ADR 0009、0017）。
 //! - `adr-guard check-status`: ADRのステータスの行（`ステータス:` か `Status:`）がちょうど1つあるか検査する（ADR 0012）。
@@ -17,6 +18,7 @@
 
 mod ai;
 mod commits;
+mod deps;
 mod lifecycle;
 mod links;
 mod numbers;
@@ -43,7 +45,7 @@ const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミ
 /// `links --commits` の最後の案内（ADR 0017）。
 const COMMITS_ADVICE: &str =
     "コミットハッシュは --commits を付けて修正します（adr-guard links --fix --commits）。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|--help [--human|--ai]>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|deps [<path>] [--reverse|--both] [--list|--graph|--order] [--depth <N>] [--unimplemented] [--scope <ディレクトリ>] [--ai]|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|--help [--human|--ai]>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -60,7 +62,9 @@ ADRとステータス:
   初回は Status: proposed でコミットする。変更後の値は proposed, accepted-pending, accepted,
   rejected, discarded, deprecated、または superseded か superseded-pending（実装待ちのまま修正を受けた）と
   変更の JSON 配列。変更は part、by（パスか https:// の URL）と、省略できる kind
-  （replace、supplement、note）と note を持つ（ADR 0025）。pre-commit と check-range は
+  （replace、supplement、note）と note を持つ（ADR 0025）。すべての状態トークンの後ろに半角空白1つを
+  挟んで {\"depends\":[...]}（superseded と superseded-pending は {\"changes\":[...],\"depends\":[...]}、
+  \"depends\" 省略可）を書ける（ADR 0038）。pre-commit と check-range は
   許可された状態遷移を検査する。従来の値は次の状態として読み取る:
     提案…、Proposed                         Proposed: レビュー待ち
     採択…、Accepted                         Accepted: 採択済み
@@ -140,6 +144,21 @@ ADRとステータス:
     順方向と逆方向を起点から別々にたどる。関連ADRの注記と外部URLへの変更も出す。
     終了コード: 0 成功、1 起点・索引・到達範囲のエラー、64 引数の誤り
 
+  adr-guard deps [<path>] [--reverse|--both] [--list|--graph|--order] [--depth <N>] [--unimplemented] [--scope <ディレクトリ>] [--ai]
+    ステータス行の depends から依存関係をたどり、依存順（依存先が先、依存元が後）や依存グラフを表示する。
+    <path> を省略すると作業ツリー全体（--unimplemented で実装待ちのみ、--scope でディレクトリ絞り込み）を対象に
+    既定で --order（1行1パス）を出力する。<path> を指定すると既定で --list（3列TSV）を出力する。
+    --reverse       指定ADRに依存しているADRをたどる（<path> 指定時のみ）。
+    --both          依存先と被依存元の両方向をたどる（<path> 指定時のみ）。
+    --list          種別、依存元、依存先の3列TSVで出力する。
+    --graph         依存関係を枝線ツリーで表示する（<path> 指定時のみ）。
+    --order         ローカル依存先が先になるトポロジカル順で1行に1パスずつ出力する。
+    --depth <N>     起点からたどる最大段数を0以上の整数で指定する（<path> 指定時のみ）。
+    --unimplemented 実装待ちのADRだけを対象にする（<path> 省略時のみ）。
+    --scope <ディレクトリ> 指定ディレクトリ以下のADRだけを対象にする（<path> 省略時のみ）。
+    --ai            結果を標準出力に1行のJSONで出し、標準エラーを空にする。
+    終了コード: 0 成功、1 構文エラー・依存先欠落・循環など、64 引数の誤り
+
   adr-guard list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]
     作業ツリーにあるADR（未コミットのものも含む）のパスを、1行に1つずつ標準出力に出力する。
     --status  「<ステータス><タブ><パス>」の形で出力する。ステータスの行が無ければステータスは空。
@@ -198,7 +217,7 @@ ADRとステータス:
     終了コード: 0 リンクの無い参照なし（--fix では、修正後に残っていない）、1 残っている
 
   adr-guard check-status
-    作業ツリーのすべてのADR（.md）について、ステータスの行がちょうど1つあるか、新形式の修正先JSONが正しいかを検査し、違反を標準エラーに表示する。
+    作業ツリーのすべてのADR（.md）について、ステータスの行がちょうど1つあるか、新形式の JSON（changes / depends）が正しいかを検査し、違反を標準エラーに表示する。
     CIから呼ぶ。
     終了コード: 0 違反なし、1 違反あり
 
@@ -292,6 +311,9 @@ enum Subcommand<'a> {
     },
     Context {
         path: &'a str,
+    },
+    Deps {
+        options: deps::Options<'a>,
     },
     PreCommit {
         allow: Allow,
@@ -459,11 +481,82 @@ fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Parsed<'a
     Some(Parsed { command, ai })
 }
 
+/// `deps` の引数（ADR 0038）。
+fn parse_deps_args<'a>(args: &'a [String]) -> Option<Parsed<'a>> {
+    let mut reverse = false;
+    let mut both = false;
+    let mut list = false;
+    let mut graph = false;
+    let mut order = false;
+    let mut depth = None;
+    let mut unimplemented = false;
+    let mut scope = None;
+    let mut ai = false;
+    let mut path = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--reverse" if !reverse => reverse = true,
+            "--both" if !both => both = true,
+            "--list" if !list => list = true,
+            "--graph" if !graph => graph = true,
+            "--order" if !order => order = true,
+            "--depth" if depth.is_none() => {
+                depth = Some(option_value(args.next())?.parse::<usize>().ok()?);
+            }
+            "--unimplemented" if !unimplemented => unimplemented = true,
+            "--scope" if scope.is_none() => scope = Some(option_value(args.next())?),
+            "--ai" if !ai => ai = true,
+            arg if arg.starts_with("--") => return None,
+            arg if path.is_none() => path = Some(arg),
+            _ => return None,
+        }
+    }
+    if (reverse && both) || (u8::from(list) + u8::from(graph) + u8::from(order) > 1) {
+        return None;
+    }
+    if path.is_some() {
+        if unimplemented || scope.is_some() {
+            return None;
+        }
+    } else if graph || reverse || both || depth.is_some() {
+        return None;
+    }
+    let direction = match (reverse, both) {
+        (true, _) => trace::Direction::Reverse,
+        (_, true) => trace::Direction::Both,
+        _ => trace::Direction::Forward,
+    };
+    let format = match (list, graph, order) {
+        (true, _, _) => deps::Format::List,
+        (_, true, _) => deps::Format::Graph,
+        (_, _, true) => deps::Format::Order,
+        _ if path.is_some() => deps::Format::List,
+        _ => deps::Format::Order,
+    };
+    Some(Parsed {
+        command: Subcommand::Deps {
+            options: deps::Options {
+                path,
+                direction,
+                format,
+                depth,
+                unimplemented,
+                scope,
+            },
+        },
+        ai,
+    })
+}
+
 /// 引数を解釈する。誤りがあればNone。オプション（`--` で始まるもの）はサブコマンドの後ろのどこにあってもよい。
 fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
     let (command, rest) = args.split_first()?;
     if command == "trace" {
         return parse_trace_args(rest);
+    }
+    if command == "deps" {
+        return parse_deps_args(rest);
     }
     if matches!(command.as_str(), "list" | "proposed" | "unimplemented") {
         return parse_listing_args(command, rest);
@@ -533,6 +626,7 @@ fn main() -> ExitCode {
                 depth,
             } => trace::run(path, graph, direction, depth, ai),
             Subcommand::Context { path } => trace::run_context(path, ai),
+            Subcommand::Deps { options } => deps::run(&options, ai),
             Subcommand::PreCommit { allow } => pre_commit(allow, ai),
             Subcommand::ClaudeHook { allow } => claude_hook(allow, ai),
             Subcommand::CodexHook { allow } => codex_hook(allow, ai),
@@ -1459,17 +1553,22 @@ fn print_adrs(
                 .unwrap_or_default();
             let line = status::status(&content);
             include(line.as_ref()).then(|| {
-                let raw = line.map(|l| l.raw.to_owned());
-                (path, raw)
+                let (raw, depends) = match line {
+                    Some(l) => (Some(l.raw.to_owned()), l.depends),
+                    None => (None, Vec::new()),
+                };
+                (path, raw, depends)
             })
         });
     if ai {
         let items: Vec<Value> = selected
-            .map(|(path, raw)| match (&base, output) {
+            .map(|(path, raw, depends)| match (&base, output) {
                 (Some((cwd, root)), _) => {
                     json!({ "path": relpath::relative_path(cwd, &root.join(&path)) })
                 }
-                (None, Output::Status) => json!({ "path": path, "status": raw }),
+                (None, Output::Status) => {
+                    json!({ "path": path, "status": raw, "depends": depends })
+                }
                 (None, _) => json!({ "path": path }),
             })
             .collect();
@@ -1482,7 +1581,7 @@ fn print_adrs(
             }),
         );
     }
-    print_lines(selected.map(|(path, raw)| match (&base, output) {
+    print_lines(selected.map(|(path, raw, _)| match (&base, output) {
         (Some((cwd, root)), _) => relpath::relative_path(cwd, &root.join(&path)),
         (None, Output::Status) => format!("{}\t{path}", raw.as_deref().unwrap_or("")),
         (None, _) => path,

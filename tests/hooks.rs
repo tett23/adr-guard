@@ -3155,3 +3155,125 @@ fn invalid_utf8_adr_name_cannot_hide_deletion() {
     assert!(update(&["--force-remove", "--"]).success());
     assert!(!pre_commit(p));
 }
+
+#[test]
+fn adr0038_i2_lifecycle_allows_depends_updates() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = repo();
+    let p = dir.path();
+    let hook = p.join(".git/hooks/pre-commit");
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\nexec '{BIN}' pre-commit --allow-status\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let commit = |path: &str, status: &str| {
+        write(p, path, &format!("# ADR\n\n{status}\n\n本文\n"));
+        git(p, &["add", path]);
+        Command::new("git")
+            .args(["commit", "-qm", status])
+            .current_dir(p)
+            .output()
+            .unwrap()
+    };
+
+    let base = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(p)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let base = base.trim().to_owned();
+
+    // 1. 新規 ADR に proposed {"depends":...}、状態遷移や depends の追加・更新・削除が通る
+    let b = "docs/adr/0002-b.md";
+    for status in [
+        r#"Status: proposed {"depends":["docs/adr/0001-x.md"]}"#,
+        r#"Status: accepted-pending {"depends":["docs/adr/0001-x.md"]}"#,
+        r#"Status: accepted"#,
+        r#"Status: accepted {"depends":["docs/adr/0001-x.md"]}"#,
+        r#"Status: accepted {"depends":["docs/adr/0001-x.md","https://example.com/a.md"]}"#,
+        r#"Status: superseded [{"part":null,"by":["docs/adr/0001-x.md"]}]"#,
+        r#"Status: superseded {"changes":[{"part":null,"by":["docs/adr/0001-x.md"]}],"depends":["docs/adr/0001-x.md"]}"#,
+    ] {
+        let out = commit(b, status);
+        assert!(
+            out.status.success(),
+            "{status}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. 旧形式（repo() の 0001-x.md: ステータス: 提案）から depends 付き新形式への遷移も通る
+    write(
+        p,
+        ADR,
+        &CONTENT.replace(
+            "ステータス: 提案",
+            r#"Status: accepted-pending {"depends":["docs/adr/0002-b.md"]}"#,
+        ),
+    );
+    git(p, &["add", ADR]);
+    let out = Command::new("git")
+        .args(["commit", "-qm", "legacy to canonical with depends"])
+        .current_dir(p)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let range_ok = Command::new(BIN)
+        .args(["check-range", "--allow-status", &base, "HEAD"])
+        .current_dir(p)
+        .output()
+        .unwrap();
+    assert!(
+        range_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&range_ok.stderr)
+    );
+
+    // 3. 許可されない状態遷移は depends があっても拒否される
+    write(
+        p,
+        b,
+        "# ADR\n\nStatus: proposed {\"depends\":[\"docs/adr/0001-x.md\"]}\n\n本文\n",
+    );
+    git(p, &["add", b]);
+    assert!(!pre_commit(p));
+    git(p, &["commit", "--no-verify", "-qm", "bad transition"]);
+    assert!(
+        !Command::new(BIN)
+            .args(["check-range", "--allow-status", "HEAD^", "HEAD"])
+            .current_dir(p)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 4. 構文エラーも pre-commit と check-range で拒否される
+    write(
+        p,
+        ADR,
+        &CONTENT.replace("ステータス: 提案", r#"Status: accepted {"depends":[]}"#),
+    );
+    git(p, &["add", ADR]);
+    assert!(!pre_commit(p));
+    git(p, &["commit", "--no-verify", "-qm", "bad syntax"]);
+    assert!(
+        !Command::new(BIN)
+            .args(["check-range", "--allow-status", "HEAD^", "HEAD"])
+            .current_dir(p)
+            .status()
+            .unwrap()
+            .success()
+    );
+}

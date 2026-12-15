@@ -225,3 +225,67 @@ fn amend_inv7_trace_url() {
         assert_eq!(text(&output.stdout).lines().count(), 2);
     }
 }
+
+#[test]
+fn adr0038_i1_canonical_depends_syntax() {
+    let valid = [
+        r#"Status: proposed {"depends":["docs/adr/0002-b.md"]}"#,
+        r#"Status: accepted-pending {"depends":["docs/adr/0002-b.md","https://example.com/adr/0001.md"]}"#,
+        r#"Status: accepted { "depends" : [ "docs/adr/0002-b.md" ] }"#,
+        r#"Status: rejected {"depends":["docs/adr/0002-b.md"]}"#,
+        r#"Status: discarded {"depends":["docs/adr/0002-b.md"]}"#,
+        r#"Status: deprecated {"depends":["docs/adr/0002-b.md"]}"#,
+        r#"Status: superseded {"changes":[{"part":null,"by":["docs/adr/0002-b.md"]}]}"#,
+        r#"Status: superseded-pending {"changes":[{"part":"a","by":["docs/adr/0002-b.md"]}]}"#,
+        r#"Status: superseded {"changes":[{"part":null,"by":["docs/adr/0002-b.md"]}],"depends":["docs/adr/0003-c.md"]}"#,
+        r#"Status: superseded-pending {"depends":["docs/adr/0003-c.md"],"changes":[{"part":"a","by":["docs/adr/0002-b.md"],"kind":"supplement"}]}"#,
+    ];
+    let invalid = [
+        r#"Status: proposed {}"#,
+        r#"Status: accepted-pending {}"#,
+        r#"Status: proposed {"depends":[]}"#,
+        r#"Status: accepted {"depends":[]}"#,
+        r#"Status: accepted-pending {"depends":["../x.md"]}"#,
+        r#"Status: rejected {"depends":["/abs/0001-a.md"]}"#,
+        r#"Status: discarded {"depends":["https://"]}"#,
+        r#"Status: deprecated {"depends":["http://example.com/0001-a.md"]}"#,
+        r#"Status: proposed {"depends":["docs/adr/0002-b.md"],"extra":1}"#,
+        r#"Status: proposed {"depends":["docs/adr/0002-b.md"],"depends":["docs/adr/0003-c.md"]}"#,
+        r#"Status: superseded {}"#,
+        r#"Status: superseded {"depends":["docs/adr/0002-b.md"]}"#,
+        r#"Status: superseded {"changes":[],"depends":["docs/adr/0002-b.md"]}"#,
+        r#"Status: superseded-pending {"changes":[{"part":null,"by":["docs/adr/0002-b.md"]}],"depends":[]}"#,
+        r#"Status: superseded {"changes":[{"part":null,"by":["docs/adr/0002-b.md"]}],"extra":1}"#,
+        r#"Status: superseded {"changes":[{"part":null,"by":["docs/adr/0002-b.md"]}],"changes":[{"part":null,"by":["docs/adr/0003-c.md"]}]}"#,
+        r#"Status: proposed {bad}"#,
+        r#"Status: accepted {"depends":null}"#,
+    ];
+    for (line, ok) in valid
+        .iter()
+        .map(|l| (l, true))
+        .chain(invalid.iter().map(|l| (l, false)))
+    {
+        let dir = repo();
+        let p = dir.path();
+        write(p, "docs/adr/0001-a.md", line);
+        write(p, B, "Status: accepted");
+        write(p, "docs/adr/0003-c.md", "Status: accepted");
+        let output = run(p, &["check-status"]);
+        assert_eq!(
+            output.status.success(),
+            ok,
+            "{line}: {}",
+            text(&output.stderr)
+        );
+        assert!(git(p, &["add", "."]).status.success());
+        let output = run(p, &["pre-commit", "--allow-status"]);
+        if !ok {
+            assert!(!output.status.success(), "{line}");
+            assert!(
+                text(&output.stderr).contains("docs/adr/0001-a.md"),
+                "{line}: {}",
+                text(&output.stderr)
+            );
+        }
+    }
+}

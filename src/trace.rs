@@ -18,7 +18,7 @@ pub enum Direction {
 }
 
 impl Direction {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Forward => "forward",
             Self::Reverse => "reverse",
@@ -60,6 +60,7 @@ struct Frame {
 
 struct Document {
     state: &'static str,
+    depends: Vec<String>,
     edges: Vec<Edge>,
 }
 
@@ -83,7 +84,7 @@ impl Index<'_> {
     }
 }
 
-fn checked_file(root: &Path, path: &str) -> Result<PathBuf, String> {
+pub(crate) fn checked_file(root: &Path, path: &str) -> Result<PathBuf, String> {
     let mut file = root.to_path_buf();
     for component in Path::new(path).components() {
         file.push(component);
@@ -108,17 +109,8 @@ fn read_document(root: &Path, path: &str, adrs: &[String]) -> Result<Document, S
         status::parse_canonical_line(&format!("Status: {}", line.raw))
             .map_err(|error| format!("{path}: {error}"))?;
     }
-    let state = match &line.status {
-        Status::Proposed => "proposed",
-        Status::Accepted => "accepted",
-        Status::AcceptedNotImplemented => "accepted-pending",
-        Status::Superseded(_) => "superseded",
-        Status::SupersededPending(_) => "superseded-pending",
-        Status::Rejected => "rejected",
-        Status::Discarded => "discarded",
-        Status::Deprecated => "deprecated",
-        Status::Unknown => "unknown",
-    };
+    let state = line.status.name();
+    let depends = line.depends;
     let changes = match line.status {
         Status::Superseded(changes) | Status::SupersededPending(changes) if canonical => changes,
         Status::Superseded(_) => revisions::resolve_legacy(path, line.raw, adrs)
@@ -158,7 +150,11 @@ fn read_document(root: &Path, path: &str, adrs: &[String]) -> Result<Document, S
             _ => Ok(edge),
         })
         .collect::<Result<_, _>>()?;
-    Ok(Document { state, edges })
+    Ok(Document {
+        state,
+        depends,
+        edges,
+    })
 }
 
 /// リポジトリ相対パスの昇順で各ADRを読み、修正先ごとに参照元を集める。
@@ -183,7 +179,7 @@ fn index<'a>(root: &Path, adrs: &'a [String]) -> Result<Index<'a>, String> {
     Ok(index)
 }
 
-fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('\t', "\\t")
@@ -571,9 +567,11 @@ fn context_ai(root: &Path, start: &str, adrs: &[String]) -> Result<Value, String
         .iter()
         .filter(|path| path.as_str() != start)
         .map(|path| {
+            let doc = &data.index.documents[path.as_str()];
             json!({
                 "path": path,
-                "status": data.index.documents[path.as_str()].state,
+                "status": doc.state,
+                "depends": doc.depends,
             })
         })
         .collect();
@@ -591,13 +589,15 @@ fn context_ai(root: &Path, start: &str, adrs: &[String]) -> Result<Value, String
             })
         })
         .collect();
+    let root_doc = &data.index.documents[start];
     Ok(json!({
         "schema_version": 1,
         "command": "context",
         "ok": true,
         "root": {
             "path": start,
-            "status": data.index.documents[start].state,
+            "status": root_doc.state,
+            "depends": root_doc.depends,
         },
         "adrs": adrs_json,
         "edges": edges_json,
@@ -607,6 +607,24 @@ fn context_ai(root: &Path, start: &str, adrs: &[String]) -> Result<Value, String
 enum Rendered {
     Text(String),
     Json(Value),
+}
+
+pub(crate) fn resolve_adr_path(root: &Path, path: &str, adrs: &[String]) -> Result<String, String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(format!("{path}: シンボリックリンクをたどれません"));
+    }
+    let absolute = Path::new(path).canonicalize();
+    let relative = absolute
+        .as_ref()
+        .ok()
+        .and_then(|path| path.strip_prefix(root).ok());
+    let Some(relative) = relative.and_then(|path| path.to_str()) else {
+        return Err(format!("{path}: ADRのパスを解決できませんでした"));
+    };
+    if !adrs.iter().any(|adr| adr == relative) {
+        return Err(format!("{path}: ADRの一覧にありません"));
+    }
+    Ok(relative.to_owned())
 }
 
 fn run_from_adr(
@@ -626,21 +644,11 @@ fn run_from_adr(
     let Some((root, adrs)) = crate::adr_files() else {
         return fail("ADRを列挙できませんでした".to_owned());
     };
-    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return fail(format!("{path}: シンボリックリンクをたどれません"));
-    }
-    let absolute = Path::new(path).canonicalize();
-    let relative = absolute
-        .as_ref()
-        .ok()
-        .and_then(|path| path.strip_prefix(&root).ok());
-    let Some(relative) = relative.and_then(|path| path.to_str()) else {
-        return fail(format!("{path}: ADRのパスを解決できませんでした"));
+    let relative = match resolve_adr_path(&root, path, &adrs) {
+        Ok(relative) => relative,
+        Err(error) => return fail(error),
     };
-    if !adrs.iter().any(|adr| adr == relative) {
-        return fail(format!("{path}: ADRの一覧にありません"));
-    }
-    match produce(&root, relative, &adrs) {
+    match produce(&root, &relative, &adrs) {
         Ok(Rendered::Text(output)) => {
             print!("{output}");
             ExitCode::SUCCESS

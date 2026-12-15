@@ -186,7 +186,7 @@ fn adr0037_i1_i2_help_human_and_ai() {
     }
 
     let subcommands = json["subcommands"].as_array().unwrap();
-    assert_eq!(subcommands.len(), 15);
+    assert_eq!(subcommands.len(), 16);
     let expected_names: BTreeSet<&str> = [
         "pre-commit",
         "claude-hook",
@@ -194,6 +194,7 @@ fn adr0037_i1_i2_help_human_and_ai() {
         "check-range",
         "trace",
         "context",
+        "deps",
         "list",
         "proposed",
         "unimplemented",
@@ -351,11 +352,11 @@ fn adr0037_i1_i3_version_and_listings_ai() {
     assert_eq!(
         list_status["items"],
         json!([
-            {"path": "docs/adr/0001-prop.md", "status": "proposed"},
-            {"path": "docs/adr/0002-pend.md", "status": "accepted-pending"},
-            {"path": "docs/adr/0003-acc.md", "status": "accepted"},
-            {"path": "docs/adr/0004-nostat.md", "status": null},
-            {"path": "docs/sub/adr/0001-sub.md", "status": "accepted-pending"}
+            {"path": "docs/adr/0001-prop.md", "status": "proposed", "depends": []},
+            {"path": "docs/adr/0002-pend.md", "status": "accepted-pending", "depends": []},
+            {"path": "docs/adr/0003-acc.md", "status": "accepted", "depends": []},
+            {"path": "docs/adr/0004-nostat.md", "status": null, "depends": []},
+            {"path": "docs/sub/adr/0001-sub.md", "status": "accepted-pending", "depends": []}
         ])
     );
 
@@ -420,8 +421,8 @@ fn adr0037_i1_i3_version_and_listings_ai() {
     assert_eq!(
         rec_status["items"],
         json!([
-            {"repository": "a", "path": "docs/adr/0001-a.md", "status": "proposed"},
-            {"repository": "a", "path": "docs/adr/0002-wt.md", "status": "accepted-pending"}
+            {"repository": "a", "path": "docs/adr/0001-a.md", "status": "proposed", "depends": []},
+            {"repository": "a", "path": "docs/adr/0002-wt.md", "status": "accepted-pending", "depends": []}
         ])
     );
 
@@ -630,15 +631,15 @@ Status: superseded [{"part":"合流2","by":["docs/adr/0004-join.md"]}]
     );
     assert_eq!(
         ctx["root"],
-        json!({"path": "docs/adr/0001-root.md", "status": "superseded"})
+        json!({"path": "docs/adr/0001-root.md", "status": "superseded", "depends": []})
     );
     assert_eq!(
         ctx["adrs"],
         json!([
-            {"path": "docs/adr/0000-old.md", "status": "superseded"},
-            {"path": "docs/adr/0002-a.md", "status": "superseded"},
-            {"path": "docs/adr/0003-b.md", "status": "superseded"},
-            {"path": "docs/adr/0004-join.md", "status": "accepted"}
+            {"path": "docs/adr/0000-old.md", "status": "superseded", "depends": []},
+            {"path": "docs/adr/0002-a.md", "status": "superseded", "depends": []},
+            {"path": "docs/adr/0003-b.md", "status": "superseded", "depends": []},
+            {"path": "docs/adr/0004-join.md", "status": "accepted", "depends": []}
         ])
     );
     let ctx_edges = ctx["edges"].as_array().unwrap();
@@ -1083,4 +1084,190 @@ fn adr0037_i5_invalid_ai_flags() {
         let out = run(p, args);
         assert_usage_error(&out, &format!("{args:?}"));
     }
+}
+
+#[test]
+fn adr0038_i3_i4_ai_outputs_and_ready_status() {
+    let dir = repo();
+    let root = dir.path();
+    write(
+        root,
+        "docs/adr/0001-done.md",
+        "# ADR 0001\n\nStatus: accepted\n",
+    );
+    write(
+        root,
+        "docs/adr/0002-dep.md",
+        "# ADR 0002\n\nStatus: deprecated\n",
+    );
+    write(
+        root,
+        "docs/adr/0003-b.md",
+        "# ADR 0003\n\nStatus: accepted-pending {\"depends\":[\"docs/adr/0001-done.md\",\"docs/adr/0002-dep.md\",\"https://example.com/ref.md\"]}\n",
+    );
+    write(
+        root,
+        "docs/adr/0004-a.md",
+        "# ADR 0004\n\nStatus: accepted-pending {\"depends\":[\"docs/adr/0003-b.md\"]}\n",
+    );
+    write(
+        root,
+        "docs/adr/0005-mid.md",
+        "# ADR 0005\n\nStatus: superseded {\"changes\":[{\"part\":null,\"by\":[\"docs/adr/0001-done.md\"]}],\"depends\":[\"docs/adr/0003-b.md\"]}\n",
+    );
+    write(
+        root,
+        "docs/adr/0006-top.md",
+        "# ADR 0006\n\nStatus: proposed {\"depends\":[\"docs/adr/0005-mid.md\"]}\n",
+    );
+
+    // deps --unimplemented --ai: 0003-b is ready (only accepted/deprecated/URL deps), 0004-a is blocked by 0003-b
+    let deps_unimpl = assert_ai_json(
+        &run(root, &["deps", "--unimplemented", "--ai"]),
+        0,
+        "deps",
+        true,
+    );
+    assert_eq!(deps_unimpl["mode"], "order");
+    assert_eq!(deps_unimpl["direction"], "forward");
+    assert!(deps_unimpl["depth"].is_null());
+    assert!(deps_unimpl["root"].is_null());
+    assert_eq!(deps_unimpl["unimplemented"], true);
+    assert!(deps_unimpl["scope"].is_null());
+    assert_eq!(
+        deps_unimpl["items"],
+        json!([
+            {
+                "path": "docs/adr/0003-b.md",
+                "status": "accepted-pending",
+                "depends": ["docs/adr/0001-done.md", "docs/adr/0002-dep.md", "https://example.com/ref.md"],
+                "ready": true,
+                "blocked_by": []
+            },
+            {
+                "path": "docs/adr/0004-a.md",
+                "status": "accepted-pending",
+                "depends": ["docs/adr/0003-b.md"],
+                "ready": false,
+                "blocked_by": ["docs/adr/0003-b.md"]
+            }
+        ])
+    );
+
+    // 0006-top -> 0005-mid (superseded) -> 0003-b (accepted-pending): 0006-top is blocked by 0003-b (indirect)
+    let deps_top = assert_ai_json(
+        &run(root, &["deps", "--order", "--ai", "docs/adr/0006-top.md"]),
+        0,
+        "deps",
+        true,
+    );
+    assert_eq!(deps_top["root"], "docs/adr/0006-top.md");
+    let top_items = deps_top["items"].as_array().unwrap();
+    let top = top_items
+        .iter()
+        .find(|item| item["path"] == "docs/adr/0006-top.md")
+        .unwrap();
+    assert_eq!(top["ready"], false);
+    assert_eq!(top["blocked_by"], json!(["docs/adr/0003-b.md"]));
+
+    // deps <path> --ai (list) & --graph --both --ai
+    let deps_list = assert_ai_json(
+        &run(root, &["deps", "--ai", "docs/adr/0004-a.md"]),
+        0,
+        "deps",
+        true,
+    );
+    assert_eq!(deps_list["mode"], "list");
+    assert_eq!(deps_list["direction"], "forward");
+    assert_eq!(deps_list["root"], "docs/adr/0004-a.md");
+    assert_eq!(deps_list["edges"].as_array().unwrap().len(), 4);
+
+    let deps_graph = assert_ai_json(
+        &run(
+            root,
+            &["deps", "--graph", "--both", "--ai", "docs/adr/0003-b.md"],
+        ),
+        0,
+        "deps",
+        true,
+    );
+    assert_eq!(deps_graph["mode"], "graph");
+    assert_eq!(deps_graph["direction"], "both");
+    let children = deps_graph["tree"]["children"].as_array().unwrap();
+    assert_eq!(children[0]["direction"], "reverse");
+    assert_eq!(children[0]["source"], "docs/adr/0004-a.md");
+    assert_eq!(children[0]["path"], "docs/adr/0004-a.md");
+    let url_node = children
+        .iter()
+        .find(|n| n["target"] == "https://example.com/ref.md")
+        .unwrap();
+    assert!(url_node["path"].is_null());
+    assert_eq!(url_node["children"], json!([]));
+
+    // list / proposed / unimplemented --status --ai & context --ai
+    let list_status = assert_ai_json(&run(root, &["list", "--status", "--ai"]), 0, "list", true);
+    let b_item = list_status["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == "docs/adr/0003-b.md")
+        .unwrap();
+    assert_eq!(
+        b_item["depends"],
+        json!([
+            "docs/adr/0001-done.md",
+            "docs/adr/0002-dep.md",
+            "https://example.com/ref.md"
+        ])
+    );
+
+    let proposed_status = assert_ai_json(
+        &run(root, &["proposed", "--status", "--ai"]),
+        0,
+        "proposed",
+        true,
+    );
+    assert_eq!(
+        proposed_status["items"][0]["depends"],
+        json!(["docs/adr/0005-mid.md"])
+    );
+
+    let unimpl_status = assert_ai_json(
+        &run(root, &["unimplemented", "--status", "--ai"]),
+        0,
+        "unimplemented",
+        true,
+    );
+    assert_eq!(
+        unimpl_status["items"][1]["depends"],
+        json!(["docs/adr/0003-b.md"])
+    );
+
+    let ctx = assert_ai_json(
+        &run(root, &["context", "--ai", "docs/adr/0005-mid.md"]),
+        0,
+        "context",
+        true,
+    );
+    assert_eq!(ctx["root"]["depends"], json!(["docs/adr/0003-b.md"]));
+    assert_eq!(ctx["adrs"][0]["depends"], json!([]));
+
+    // --help --ai
+    let help_ai = assert_ai_json(&run(root, &["--help", "--ai"]), 0, "help", true);
+    let deps_help = help_ai["subcommands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "deps")
+        .expect("deps must be in help --ai subcommands");
+    assert_eq!(deps_help["positionals"][0]["required"], false);
+
+    // 循環エラー時の deps --ai
+    write(
+        root,
+        "docs/adr/0007-cyc.md",
+        "# ADR 0007\n\nStatus: proposed {\"depends\":[\"docs/adr/0007-cyc.md\"]}\n",
+    );
+    let cyc = assert_ai_json(&run(root, &["deps", "--ai"]), 1, "deps", false);
+    assert!(cyc["error"].as_str().is_some_and(|s| !s.is_empty()));
 }
