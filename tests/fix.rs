@@ -440,8 +440,8 @@ fn adr0039_i5_ai_json_and_invalid_options() {
     );
     assert_eq!(ok_ai["unfixable"], json!([]));
 
-    // --help --ai と --help に fix が含まれる
-    let help_ai = run(p, &["--help", "--ai"]);
+    // help --ai と help に fix が含まれる
+    let help_ai = run(p, &["help", "--ai"]);
     let help_json: Value = serde_json::from_slice(&help_ai.stdout).unwrap();
     let fix_cmd = help_json["subcommands"]
         .as_array()
@@ -451,7 +451,7 @@ fn adr0039_i5_ai_json_and_invalid_options() {
         .expect("fix must be in help --ai");
     assert_eq!(fix_cmd["exit_codes"], json!([0, 1, 64]));
 
-    let (_, help_stdout, _) = run_status(p, &["--help"]);
+    let (_, help_stdout, _) = run_status(p, &["help"]);
     assert!(help_stdout.contains("adr-guard fix"));
 
     // git リポジトリ外での fix --ai と非 GitHub origin での fix --commits --ai は error JSON

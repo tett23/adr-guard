@@ -1,6 +1,6 @@
 # ADR 0040: `--help` と `-h` を廃止し、独立した `help` サブコマンドを追加する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

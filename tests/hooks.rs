@@ -485,7 +485,7 @@ mod options {
 
     #[test]
     fn prints_help() {
-        let (code, stdout, stderr) = run(&["--help"]);
+        let (code, stdout, stderr) = run(&["help"]);
         assert_eq!((code, stderr.as_str()), (0, ""));
         assert_eq!(stdout.lines().next(), Some(version().as_str()));
         for word in [
@@ -494,18 +494,21 @@ mod options {
             "check-range <base> <head>",
             "--version",
             "-V",
-            "--help",
-            "-h",
+            "help [<subcommand>] [--human|--ai]",
         ] {
             assert!(stdout.contains(word), "{word}: {stdout}");
         }
-        assert_eq!(run(&["-h"]), (code, stdout, stderr));
+        assert_eq!(run(&["help", "--human"]), (code, stdout, stderr));
     }
 
     #[test]
     fn rejects_extra_arguments() {
-        for args in [["--version", "x"], ["--help", "x"]] {
-            let (code, stdout, _) = run(&args);
+        for args in [
+            &["--version", "x"][..],
+            &["help", "unknown"],
+            &["help", "trace", "extra"],
+        ] {
+            let (code, stdout, _) = run(args);
             assert_eq!((code, stdout.as_str()), (64, ""), "{args:?}");
         }
     }
@@ -515,7 +518,75 @@ mod options {
         let (code, _, stderr) = run(&[]);
         assert_eq!(code, 64);
         assert!(stderr.contains("--version"), "{stderr}");
-        assert!(stderr.contains("--help"), "{stderr}");
+        assert!(
+            stderr.contains("help [<subcommand>] [--human|--ai]"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn adr0040_i1_removed_help_flags_fail() {
+        for args in [
+            &["--help"][..],
+            &["-h"],
+            &["--help", "--ai"],
+            &["list", "--help"],
+            &["trace", "-h"],
+            &["pre-commit", "--help"],
+            &["claude-hook", "-h"],
+        ] {
+            let (code, stdout, stderr) = run(args);
+            assert_eq!(code, 64, "{args:?}");
+            assert!(stdout.is_empty(), "{args:?}: {stdout}");
+            assert!(stderr.starts_with("usage:"), "{args:?}: {stderr}");
+        }
+    }
+
+    #[test]
+    fn adr0040_i2_help_subcommand_human_and_ai() {
+        let (code, stdout, stderr) = run(&["help"]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(run(&["help", "--human"]), (code, stdout.clone(), stderr));
+        assert!(stdout.contains("adr-guard help [<subcommand>] [--human|--ai]"));
+        assert!(!stdout.contains("adr-guard --help"));
+
+        let (ai_code, ai_stdout, ai_stderr) = run(&["help", "--ai"]);
+        assert_eq!((ai_code, ai_stderr.as_str()), (0, ""));
+        let v: serde_json::Value = serde_json::from_str(ai_stdout.trim()).unwrap();
+        let names: Vec<&str> = v["subcommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"help"));
+        assert!(!names.contains(&"--help"));
+    }
+
+    #[test]
+    fn adr0040_i3_help_for_each_subcommand() {
+        let (code, stdout, stderr) = run(&["help", "trace"]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert!(stdout.contains("adr-guard trace "));
+
+        let (v_code, v_out, v_err) = run(&["help", "--version"]);
+        assert_eq!((v_code, v_err.as_str()), (0, ""));
+        assert_eq!(run(&["help", "-V"]), (v_code, v_out, v_err));
+    }
+
+    #[test]
+    fn adr0040_i4_invalid_help_arguments() {
+        for args in [
+            &["help", "unknown"][..],
+            &["help", "trace", "list"],
+            &["help", "--human", "--ai"],
+            &["help", "--ai", "--ai"],
+        ] {
+            let (code, stdout, stderr) = run(args);
+            assert_eq!(code, 64, "{args:?}");
+            assert!(stdout.is_empty(), "{args:?}: {stdout}");
+            assert!(stderr.starts_with("usage:"), "{args:?}: {stderr}");
+        }
     }
 }
 
@@ -763,7 +834,7 @@ mod listing {
 
     #[test]
     fn help_mentions_subcommands() {
-        let (code, stdout) = run(Path::new("."), &["--help"]);
+        let (code, stdout) = run(Path::new("."), &["help"]);
         assert_eq!(code, 0);
         for word in ["list", "proposed", "--status"] {
             assert!(stdout.contains(word), "{word}: {stdout}");
@@ -1147,7 +1218,7 @@ mod links {
 
     #[test]
     fn help_describes_everything() {
-        let output = Command::new(BIN).arg("--help").output().unwrap();
+        let output = Command::new(BIN).arg("help").output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         for word in [
             "pre-commit",
@@ -1266,7 +1337,7 @@ mod allow_status {
 
     #[test]
     fn help_mentions_allow_status() {
-        let output = Command::new(BIN).arg("--help").output().unwrap();
+        let output = Command::new(BIN).arg("help").output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(stdout.contains("--allow-status"), "{stdout}");
     }
@@ -1547,7 +1618,7 @@ mod status_lines {
 
     #[test]
     fn help_describes_status_lines() {
-        let (_, stdout, _) = run(Path::new("."), &["--help"], None);
+        let (_, stdout, _) = run(Path::new("."), &["help"], None);
         for word in ["Status", "Proposed", "廃止", "check-status"] {
             assert!(stdout.contains(word), "{word}: {stdout}");
         }
@@ -2023,7 +2094,7 @@ mod unimplemented {
 
     #[test]
     fn help_mentions_unimplemented() {
-        let (_, stdout) = run(Path::new("."), &["--help"]);
+        let (_, stdout) = run(Path::new("."), &["help"]);
         for word in ["unimplemented", "採択（未実装）"] {
             assert!(stdout.contains(word), "{word}: {stdout}");
         }
@@ -2159,7 +2230,7 @@ mod unimplemented {
 
     #[test]
     fn adr0035_help_mentions_paths() {
-        let (_, stdout) = run(Path::new("."), &["--help"]);
+        let (_, stdout) = run(Path::new("."), &["help"]);
         for command in ["list", "proposed", "unimplemented"] {
             assert!(
                 stdout.contains(&format!("adr-guard {command} [--status|--paths]")),
@@ -2176,7 +2247,7 @@ mod unimplemented {
 
     #[test]
     fn adr0029_a2_help_mentions_scope() {
-        let (_, stdout) = run(Path::new("."), &["--help"]);
+        let (_, stdout) = run(Path::new("."), &["help"]);
         assert!(
             stdout.contains("adr-guard unimplemented [--status|--paths] [--scope <ディレクトリ>")
         );
@@ -2433,7 +2504,7 @@ mod renumber {
 
     #[test]
     fn help_mentions_renumbering() {
-        let output = Command::new(BIN).arg("--help").output().unwrap();
+        let output = Command::new(BIN).arg("help").output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         for word in ["check-numbers", "renumber", "--allow-renumber"] {
             assert!(stdout.contains(word), "{word}: {stdout}");

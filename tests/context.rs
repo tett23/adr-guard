@@ -208,7 +208,7 @@ fn adr0031_i3_outside_adr_and_bad_arguments() {
 #[test]
 fn adr0031_a3_help_describes_context() {
     let dir = repo();
-    let output = run(dir.path(), &["--help"]);
+    let output = run(dir.path(), &["help"]);
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("context <パス>"));

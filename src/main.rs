@@ -15,7 +15,7 @@
 //! - `adr-guard links [--fix [--include-committed]] [--commits]`: リンクの無いADRの参照とコミットハッシュを検査・修正する（ADR 0009、0017）。
 //! - `adr-guard fix [--dry-run] [--adr-links] [--broken-links] [--commits]`: コミット済みADRを含むすべてのADR本文のリンクを検査・修正する（ADR 0039）。
 //! - `adr-guard check-status`: ADRのステータスの行（`ステータス:` か `Status:`）がちょうど1つあるか検査する（ADR 0012）。
-//! - `adr-guard --version`、`adr-guard --help`: バージョンとヘルプを表示する（ADR 0003、0009）。
+//! - `adr-guard --version`、`adr-guard help [<subcommand>]`: バージョンとヘルプを表示する（ADR 0003、0040）。
 
 mod ai;
 mod commits;
@@ -46,7 +46,7 @@ const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミ
 /// `links --commits` の最後の案内（ADR 0017）。
 const COMMITS_ADVICE: &str =
     "コミットハッシュは --commits を付けて修正します（adr-guard links --fix --commits）。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|deps [<path>] [--reverse|--both] [--list|--graph|--order] [--depth <N>] [--unimplemented] [--scope <ディレクトリ>] [--ai]|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|fix [--dry-run] [--adr-links] [--broken-links] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|--help [--human|--ai]>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|deps [<path>] [--reverse|--both] [--list|--graph|--order] [--depth <N>] [--unimplemented] [--scope <ディレクトリ>] [--ai]|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|fix [--dry-run] [--adr-links] [--broken-links] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|help [<subcommand>] [--human|--ai]>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -246,7 +246,9 @@ ADRとステータス:
     終了コード: 0 成功（重複なしでも0）、1 書きかえの失敗など
 
   adr-guard --version, -V [--ai]     「adr-guard <バージョン>」を表示する
-  adr-guard --help, -h [--human|--ai]  このヘルプを表示する。--human が既定、--ai は JSON で返す
+  adr-guard help [<subcommand>] [--human|--ai]
+    ヘルプを表示する。<subcommand> を指定すると、そのサブコマンドだけのヘルプを表示する。
+    --human が既定、--ai は JSON で返す。
 
   全サブコマンドに --ai を付けると、終了コードにかかわらず標準出力に1行の JSON を返し、標準エラーを空にする。
   オプションは、サブコマンドの後ろならどの位置に置いてもよい。
@@ -370,7 +372,9 @@ enum Subcommand<'a> {
         dry_run: bool,
     },
     Version,
-    Help,
+    Help {
+        target: Option<&'a str>,
+    },
 }
 
 struct Parsed<'a> {
@@ -423,7 +427,7 @@ fn parse_trace_args<'a>(args: &'a [String]) -> Option<Parsed<'a>> {
                 depth = Some(option_value(args.next())?.parse::<usize>().ok()?);
             }
             "--ai" if !ai => ai = true,
-            arg if arg.starts_with("--") => return None,
+            arg if arg.starts_with("--") || arg == "-h" => return None,
             arg if path.is_none() => path = Some(arg),
             _ => return None,
         }
@@ -524,7 +528,7 @@ fn parse_deps_args<'a>(args: &'a [String]) -> Option<Parsed<'a>> {
             "--unimplemented" if !unimplemented => unimplemented = true,
             "--scope" if scope.is_none() => scope = Some(option_value(args.next())?),
             "--ai" if !ai => ai = true,
-            arg if arg.starts_with("--") => return None,
+            arg if arg.starts_with("--") || arg == "-h" => return None,
             arg if path.is_none() => path = Some(arg),
             _ => return None,
         }
@@ -566,9 +570,41 @@ fn parse_deps_args<'a>(args: &'a [String]) -> Option<Parsed<'a>> {
     })
 }
 
+/// `help` の引数（ADR 0040）。`--version` / `-V` も対象サブコマンド名として受け付ける。
+fn parse_help_args(args: &[String]) -> Option<Parsed<'_>> {
+    let mut human = false;
+    let mut ai = false;
+    let mut target = None;
+    for arg in args.iter().map(String::as_str) {
+        match arg {
+            "--human" if !human => human = true,
+            "--ai" if !ai => ai = true,
+            "--version" | "-V" if target.is_none() => target = Some(arg),
+            arg if arg.starts_with('-') => return None,
+            arg if target.is_none() => target = Some(arg),
+            _ => return None,
+        }
+    }
+    if human && ai {
+        return None;
+    }
+    if let Some(name) = target
+        && !ai::has_subcommand(name)
+    {
+        return None;
+    }
+    Some(Parsed {
+        command: Subcommand::Help { target },
+        ai,
+    })
+}
+
 /// 引数を解釈する。誤りがあればNone。オプション（`--` で始まるもの）はサブコマンドの後ろのどこにあってもよい。
 fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
     let (command, rest) = args.split_first()?;
+    if command == "help" {
+        return parse_help_args(rest);
+    }
     if command == "trace" {
         return parse_trace_args(rest);
     }
@@ -581,7 +617,7 @@ fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
     let (options, positional): (Vec<&str>, Vec<&str>) = rest
         .iter()
         .map(String::as_str)
-        .partition(|arg| arg.starts_with("--"));
+        .partition(|arg| arg.starts_with("--") || *arg == "-h");
     let accepted: &[&str] = match command.as_str() {
         "pre-commit" | "check-range" => &[
             "--allow-status",
@@ -599,7 +635,6 @@ fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
             "--commits",
             "--ai",
         ],
-        "--help" | "-h" => &["--human", "--ai"],
         "context" | "check-status" | "check-numbers" | "--version" | "-V" => &["--ai"],
         _ => &[],
     };
@@ -636,7 +671,6 @@ fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
             dry_run: has("--dry-run"),
         }),
         ("--version" | "-V", []) => Some(Subcommand::Version),
-        ("--help" | "-h", []) if !(has("--human") && has("--ai")) => Some(Subcommand::Help),
         _ => None,
     }?;
     Some(Parsed {
@@ -707,12 +741,27 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
             }
-            Subcommand::Help => {
-                if ai {
-                    ai::respond(ai::help_json(env!("CARGO_PKG_VERSION")), ExitCode::SUCCESS)
-                } else {
-                    println!("{}\n{HELP}", version());
-                    ExitCode::SUCCESS
+            Subcommand::Help { target } => {
+                let version_str = env!("CARGO_PKG_VERSION");
+                match (target, ai) {
+                    (Some(name), true) => ai::respond(
+                        ai::subcommand_help_json(version_str, name)
+                            .expect("validated by parse_help_args"),
+                        ExitCode::SUCCESS,
+                    ),
+                    (Some(name), false) => {
+                        print!(
+                            "{}",
+                            ai::subcommand_help_human(version_str, name)
+                                .expect("validated by parse_help_args")
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    (None, true) => ai::respond(ai::help_json(version_str), ExitCode::SUCCESS),
+                    (None, false) => {
+                        println!("{}\n{HELP}", version());
+                        ExitCode::SUCCESS
+                    }
                 }
             }
         },

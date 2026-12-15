@@ -117,26 +117,19 @@ fn assert_usage_error(output: &Output, context: &str) {
 #[test]
 fn adr0037_i1_i2_help_human_and_ai() {
     let dir = TempDir::new().unwrap();
-    let help = run(dir.path(), &["--help"]);
-    let short_help = run(dir.path(), &["-h"]);
-    let help_human = run(dir.path(), &["--help", "--human"]);
-    let short_help_human = run(dir.path(), &["-h", "--human"]);
+    let help = run(dir.path(), &["help"]);
+    let help_human = run(dir.path(), &["help", "--human"]);
 
     assert_eq!(help.status.code(), Some(0));
     assert!(help.stderr.is_empty());
-    assert_eq!(help.stdout, short_help.stdout);
     assert_eq!(help.stdout, help_human.stdout);
-    assert_eq!(help.stdout, short_help_human.stdout);
     assert_eq!(help.stderr, help_human.stderr);
-    assert_eq!(help.stderr, short_help_human.stderr);
 
     let help_text = String::from_utf8(help.stdout).unwrap();
-    assert!(help_text.contains("--help, -h [--human|--ai]"));
+    assert!(help_text.contains("help [<subcommand>] [--human|--ai]"));
     assert!(help_text.contains("--version, -V [--ai]"));
 
-    let help_ai = run(dir.path(), &["--help", "--ai"]);
-    let short_help_ai = run(dir.path(), &["-h", "--ai"]);
-    assert_eq!(help_ai.stdout, short_help_ai.stdout);
+    let help_ai = run(dir.path(), &["help", "--ai"]);
 
     let json = assert_ai_json(&help_ai, 0, "help", true);
     assert_eq!(json["name"], "adr-guard");
@@ -204,7 +197,7 @@ fn adr0037_i1_i2_help_human_and_ai() {
         "check-numbers",
         "renumber",
         "--version",
-        "--help",
+        "help",
     ]
     .into_iter()
     .collect();
@@ -260,9 +253,9 @@ fn adr0037_i1_i2_help_human_and_ai() {
             .map(|o| o["name"].as_str().unwrap())
             .collect()
     };
-    assert_eq!(find("--help")["aliases"], json!(["-h"]));
+    assert_eq!(find("help")["aliases"], json!([]));
     assert_eq!(find("--version")["aliases"], json!(["-V"]));
-    assert_eq!(opt_names("--help"), BTreeSet::from(["--human", "--ai"]));
+    assert_eq!(opt_names("help"), BTreeSet::from(["--human", "--ai"]));
     assert_eq!(
         opt_names("trace"),
         BTreeSet::from([
@@ -1263,8 +1256,8 @@ fn adr0038_i3_i4_ai_outputs_and_ready_status() {
     assert_eq!(ctx["root"]["depends"], json!(["docs/adr/0003-b.md"]));
     assert_eq!(ctx["adrs"][0]["depends"], json!([]));
 
-    // --help --ai
-    let help_ai = assert_ai_json(&run(root, &["--help", "--ai"]), 0, "help", true);
+    // help --ai
+    let help_ai = assert_ai_json(&run(root, &["help", "--ai"]), 0, "help", true);
     let deps_help = help_ai["subcommands"]
         .as_array()
         .unwrap()
@@ -1281,4 +1274,209 @@ fn adr0038_i3_i4_ai_outputs_and_ready_status() {
     );
     let cyc = assert_ai_json(&run(root, &["deps", "--ai"]), 1, "deps", false);
     assert!(cyc["error"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn adr0040_i1_removed_help_flags_fail() {
+    let dir = TempDir::new().unwrap();
+    let p = dir.path();
+
+    let cases: &[&[&str]] = &[
+        &["--help"],
+        &["-h"],
+        &["--help", "--human"],
+        &["--help", "--ai"],
+        &["-h", "--human"],
+        &["-h", "--ai"],
+        &["--version", "--help"],
+        &["--version", "-h"],
+        &["-V", "--help"],
+        &["-V", "-h"],
+        &["list", "--help"],
+        &["list", "-h"],
+        &["proposed", "--help"],
+        &["unimplemented", "-h"],
+        &["trace", "--help"],
+        &["trace", "-h"],
+        &["trace", "-h", "docs/adr/0001-a.md"],
+        &["trace", "docs/adr/0001-a.md", "--help"],
+        &["context", "--help"],
+        &["context", "-h"],
+        &["deps", "--help"],
+        &["deps", "-h"],
+        &["links", "--help"],
+        &["fix", "-h"],
+        &["check-status", "--help"],
+        &["check-numbers", "-h"],
+        &["renumber", "--help"],
+        &["pre-commit", "--help"],
+        &["claude-hook", "-h"],
+        &["codex-hook", "--help"],
+        &["check-range", "--help", "a", "b"],
+        &["check-range", "-h", "a", "b"],
+        &["help", "--help"],
+        &["help", "-h"],
+    ];
+
+    for args in cases {
+        assert_usage_error(&run(p, args), &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn adr0040_i2_help_subcommand_human_and_ai() {
+    let dir = TempDir::new().unwrap();
+    let p = dir.path();
+
+    let help = run(p, &["help"]);
+    let help_human = run(p, &["help", "--human"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(help.stderr.is_empty());
+    assert_eq!(help.stdout, help_human.stdout);
+    assert_eq!(help.stderr, help_human.stderr);
+
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(help_text.contains("adr-guard help [<subcommand>] [--human|--ai]"));
+    assert!(!help_text.contains("adr-guard --help"));
+
+    let help_ai = run(p, &["help", "--ai"]);
+    let json = assert_ai_json(&help_ai, 0, "help", true);
+    assert_eq!(json["name"], "adr-guard");
+    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+
+    let subcommands = json["subcommands"].as_array().unwrap();
+    let names: BTreeSet<&str> = subcommands
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains("help"));
+    assert!(!names.contains("--help"));
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "pre-commit",
+            "claude-hook",
+            "codex-hook",
+            "check-range",
+            "trace",
+            "context",
+            "deps",
+            "list",
+            "proposed",
+            "unimplemented",
+            "links",
+            "fix",
+            "check-status",
+            "check-numbers",
+            "renumber",
+            "--version",
+            "help",
+        ])
+    );
+
+    let help_entry = subcommands.iter().find(|e| e["name"] == "help").unwrap();
+    assert_eq!(help_entry["aliases"], json!([]));
+    assert_eq!(
+        help_entry["usage"],
+        "adr-guard help [<subcommand>] [--human|--ai]"
+    );
+    assert_eq!(help_entry["positionals"][0]["name"], "subcommand");
+    assert_eq!(help_entry["positionals"][0]["required"], false);
+    assert_eq!(help_entry["exit_codes"], json!([0, 64]));
+}
+
+#[test]
+fn adr0040_i3_help_for_each_subcommand() {
+    let dir = TempDir::new().unwrap();
+    let p = dir.path();
+
+    let all_json = assert_ai_json(&run(p, &["help", "--ai"]), 0, "help", true);
+    let subcommands = all_json["subcommands"].as_array().unwrap();
+
+    for entry in subcommands {
+        let name = entry["name"].as_str().unwrap();
+        let usage = entry["usage"].as_str().unwrap();
+        let description = entry["description"].as_str().unwrap();
+
+        let h_default = run(p, &["help", name]);
+        let h_human_after = run(p, &["help", name, "--human"]);
+        let h_human_before = run(p, &["help", "--human", name]);
+        assert_eq!(h_default.status.code(), Some(0), "{name}");
+        assert!(h_default.stderr.is_empty(), "{name}");
+        assert_eq!(h_default.stdout, h_human_after.stdout, "{name}");
+        assert_eq!(h_default.stdout, h_human_before.stdout, "{name}");
+
+        let text = String::from_utf8(h_default.stdout.clone()).unwrap();
+        let first_line = format!("adr-guard {}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(text.lines().next(), Some(first_line.as_str()), "{name}");
+        assert!(text.contains(usage), "{name}: {text}");
+        assert!(text.contains(description), "{name}: {text}");
+        assert!(text.contains("終了コード:"), "{name}: {text}");
+
+        let ai_after = assert_ai_json(&run(p, &["help", name, "--ai"]), 0, "help", true);
+        let ai_before = assert_ai_json(&run(p, &["help", "--ai", name]), 0, "help", true);
+        assert_eq!(ai_after, ai_before, "{name}");
+        assert_eq!(ai_after["name"], "adr-guard");
+        assert_eq!(ai_after["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(ai_after["subcommand"], *entry, "{name}");
+    }
+
+    // 別名 -V は --version と同じ内容を返す
+    let v_human = run(p, &["help", "--version"]);
+    let alias_human = run(p, &["help", "-V"]);
+    assert_eq!(alias_human.status.code(), Some(0));
+    assert!(alias_human.stderr.is_empty());
+    assert_eq!(alias_human.stdout, v_human.stdout);
+
+    let v_ai = assert_ai_json(&run(p, &["help", "--version", "--ai"]), 0, "help", true);
+    let alias_ai = assert_ai_json(&run(p, &["help", "-V", "--ai"]), 0, "help", true);
+    let alias_ai_before = assert_ai_json(&run(p, &["help", "--ai", "-V"]), 0, "help", true);
+    assert_eq!(alias_ai, v_ai);
+    assert_eq!(alias_ai_before, v_ai);
+    assert_eq!(alias_ai["subcommand"]["name"], "--version");
+
+    // ADR 0040 の trace 個別ヘルプ例との一致を確かめる
+    let trace_help = String::from_utf8(run(p, &["help", "trace"]).stdout).unwrap();
+    let expected_trace = format!(
+        "adr-guard {}\n\n\
+         adr-guard trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>\n  \
+         指定した ADR からステータス行の修正関係をたどる。\n\n\
+         位置引数:\n  \
+         <path>  起点とする ADR ファイルのパス。\n\n\
+         オプション:\n  \
+         --reverse    指定 ADR を修正先とする元の ADR へさかのぼる（--both とは併用できない）。\n  \
+         --both       指定 ADR から元の ADR と修正先の ADR の両方向をたどる（--reverse とは併用できない）。\n  \
+         --list       一覧形式で出力する（--graph とは併用できない）。\n  \
+         --graph      ツリー形式で出力する（--list とは併用できない）。\n  \
+         --depth <N>  起点からたどる最大段数を 0 以上の整数で指定する。\n  \
+         --ai         単一行の JSON を標準出力に出し、標準エラーを空にする。\n\n\
+         終了コード: 0, 1, 64\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(trace_help, expected_trace);
+}
+
+#[test]
+fn adr0040_i4_invalid_help_arguments() {
+    let dir = TempDir::new().unwrap();
+    let p = dir.path();
+
+    let invalid_cases: &[&[&str]] = &[
+        &["help", "unknown"],
+        &["help", "unknown", "--ai"],
+        &["help", "trace", "list"],
+        &["help", "--version", "-V"],
+        &["help", "--human", "--ai"],
+        &["help", "--ai", "--human"],
+        &["help", "trace", "--human", "--ai"],
+        &["help", "--human", "--human"],
+        &["help", "--ai", "--ai"],
+        &["help", "trace", "--ai", "--ai"],
+        &["help", "--unknown"],
+        &["help", "trace", "--unknown"],
+    ];
+
+    for args in invalid_cases {
+        assert_usage_error(&run(p, args), &format!("{args:?}"));
+    }
 }
