@@ -1,6 +1,6 @@
 # ADR 0003: `--version` と `--help` オプションを加える
 
-Status: superseded [{"by":["docs/adr/0004-release-version-options-as-patch.md"],"part":"リリースのバージョン"}]
+Status: superseded [{"by":["docs/adr/0004-release-version-options-as-patch.md"],"part":"リリースのバージョン"},{"part":"--help オプションとサブコマンドごとのヘルプ","by":["docs/adr/0040-help-subcommand.md"]}]
 
 ## 文脈
 

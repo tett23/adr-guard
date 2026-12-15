@@ -1,6 +1,6 @@
 # ADR 0037: 全サブコマンドに `--ai` の JSON 出力とヘルプの `--human` を追加する
 
-Status: accepted
+Status: superseded [{"part":"--help と -h の仕様、サブコマンドごとの個別ヘルプ","by":["docs/adr/0040-help-subcommand.md"]}]
 
 ## 文脈
 
