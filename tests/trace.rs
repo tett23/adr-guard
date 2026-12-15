@@ -508,7 +508,7 @@ fn adr0030_a1_reverse_does_not_allow_both_output_modes() {
 
 #[test]
 fn adr0030_a2_help_explains_reverse() {
-    let output = Command::new(BIN).arg("--help").output().unwrap();
+    let output = Command::new(BIN).arg("help").output().unwrap();
     assert!(output.status.success());
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>"));
@@ -937,7 +937,7 @@ fn adr0036_i4_invalid_arguments() {
 
 #[test]
 fn adr0036_a2_help_mentions_both_and_depth() {
-    let output = Command::new(BIN).arg("--help").output().unwrap();
+    let output = Command::new(BIN).arg("help").output().unwrap();
     assert!(output.status.success());
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>"));

@@ -174,7 +174,7 @@ fn adr0017_requires_a_github_origin_only_with_commits() {
 
 #[test]
 fn adr0017_help_mentions_commits() {
-    let output = Command::new(BIN).arg("--help").output().unwrap();
+    let output = Command::new(BIN).arg("help").output().unwrap();
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("--commits"));
     assert!(help.contains("adr-guard links --fix --commits"));
