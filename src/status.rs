@@ -20,6 +20,15 @@ pub struct StatusLine<'a> {
     pub raw: &'a str,
     /// 元の値を解釈した状態
     pub status: Status,
+    /// 依存するADRの一覧（ADR 0038）
+    pub depends: Vec<String>,
+}
+
+/// 新形式のステータス行の解析結果（ADR 0038）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalLine {
+    pub status: Status,
+    pub depends: Vec<String>,
 }
 
 /// ADRの状態。
@@ -43,6 +52,23 @@ pub enum Status {
     Deprecated,
     /// 上のどれにも当たらない値（空の値を含む）
     Unknown,
+}
+
+impl Status {
+    /// 正規化した小文字の状態名（ADR 0031、0038）。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Proposed => "proposed",
+            Self::Accepted => "accepted",
+            Self::AcceptedNotImplemented => "accepted-pending",
+            Self::Superseded(_) => "superseded",
+            Self::SupersededPending(_) => "superseded-pending",
+            Self::Rejected => "rejected",
+            Self::Discarded => "discarded",
+            Self::Deprecated => "deprecated",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// 後のADRによる変更の1つ（現時点では出力に使わない）。
@@ -316,11 +342,15 @@ pub fn status_lines(content: &str) -> Vec<(usize, &str)> {
 /// ステータスの行がちょうど1つあれば、その行。
 pub fn status(content: &str) -> Option<StatusLine<'_>> {
     match status_lines(content).as_slice() {
-        [(line, raw)] => Some(StatusLine {
-            line: *line,
-            raw,
-            status: parse(raw),
-        }),
+        [(line, raw)] => {
+            let parsed = parse_line(raw);
+            Some(StatusLine {
+                line: *line,
+                raw,
+                status: parsed.status,
+                depends: parsed.depends,
+            })
+        }
         _ => None,
     }
 }
@@ -398,11 +428,12 @@ fn accepted_not_implemented(raw: &str) -> bool {
             .is_some_and(|rest| bracketed(rest, "not implemented", true))
 }
 
-/// 元の値を状態に変換する。
-pub fn parse(raw: &str) -> Status {
-    if let Some(status) = parse_canonical_value(raw) {
-        status
-    } else if is_reserved(raw) {
+/// 元の値を状態と依存一覧に変換する（ADR 0038）。
+pub fn parse_line(raw: &str) -> CanonicalLine {
+    if let Some(canonical) = parse_canonical_value(raw) {
+        return canonical;
+    }
+    let status = if is_reserved(raw) {
         Status::Unknown
     } else if raw.starts_with("提案") {
         Status::Proposed
@@ -434,24 +465,49 @@ pub fn parse(raw: &str) -> Status {
         Status::Deprecated
     } else {
         Status::Unknown
+    };
+    CanonicalLine {
+        status,
+        depends: Vec::new(),
     }
 }
 
+/// 元の値を状態に変換する。
+pub fn parse(raw: &str) -> Status {
+    parse_line(raw).status
+}
+
 /// 新形式の行だけを受け付ける。新規または変更された行の検査にも使う。
-pub fn parse_canonical_line(line: &str) -> Result<Status, String> {
+pub fn parse_canonical_line(line: &str) -> Result<CanonicalLine, String> {
     let raw = line
         .strip_prefix("Status: ")
         .ok_or_else(|| "新形式のステータス行は `Status: ` で始めてください".to_owned())?;
     parse_canonical_value(raw).ok_or_else(|| "新形式のステータス値が不正です".to_owned())
 }
 
-/// JSON の誤りを旧形式に読み替えない、新形式の予約した接頭辞（ADR 0022、0025）。
+const CANONICAL_TOKENS: [&str; 8] = [
+    "proposed",
+    "accepted-pending",
+    "accepted",
+    "rejected",
+    "discarded",
+    "deprecated",
+    "superseded",
+    "superseded-pending",
+];
+
+/// JSON の誤りを旧形式に読み替えない、新形式の予約した接頭辞（ADR 0022、0025、0038）。
 pub fn is_reserved(raw: &str) -> bool {
-    raw.starts_with("superseded [") || raw.starts_with("superseded-pending [")
+    raw.starts_with("superseded [")
+        || raw.starts_with("superseded-pending [")
+        || CANONICAL_TOKENS.iter().any(|token| {
+            raw.strip_prefix(token)
+                .is_some_and(|rest| rest.starts_with(" {"))
+        })
 }
 
-fn parse_canonical_value(raw: &str) -> Option<Status> {
-    let simple = match raw {
+fn simple_status(token: &str) -> Option<Status> {
+    match token {
         "proposed" => Some(Status::Proposed),
         "accepted" => Some(Status::Accepted),
         "accepted-pending" => Some(Status::AcceptedNotImplemented),
@@ -459,23 +515,129 @@ fn parse_canonical_value(raw: &str) -> Option<Status> {
         "discarded" => Some(Status::Discarded),
         "deprecated" => Some(Status::Deprecated),
         _ => None,
-    };
-    simple.or_else(|| {
-        let (json, pending) = raw
-            .strip_prefix("superseded-pending ")
-            .map(|json| (json, true))
-            .or_else(|| raw.strip_prefix("superseded ").map(|json| (json, false)))?;
-        if !json.starts_with('[') {
-            return None;
-        }
+    }
+}
+
+fn parse_canonical_value(raw: &str) -> Option<CanonicalLine> {
+    if raw.contains(['\n', '\r']) {
+        return None;
+    }
+    if let Some(status) = simple_status(raw) {
+        return Some(CanonicalLine {
+            status,
+            depends: Vec::new(),
+        });
+    }
+    let (token, json) = raw.split_once(' ')?;
+    if matches!(token, "superseded" | "superseded-pending") && json.starts_with('[') {
         let changes: Vec<CanonicalChange> = serde_json::from_str(json).ok()?;
         let changes: Vec<Change> = changes.into_iter().map(|item| item.0).collect();
-        match (changes.is_empty(), pending) {
-            (true, _) => None,
-            (false, true) => Some(Status::SupersededPending(changes)),
-            (false, false) => Some(Status::Superseded(changes)),
+        if changes.is_empty() {
+            return None;
         }
-    })
+        let status = if token == "superseded-pending" {
+            Status::SupersededPending(changes)
+        } else {
+            Status::Superseded(changes)
+        };
+        return Some(CanonicalLine {
+            status,
+            depends: Vec::new(),
+        });
+    }
+    if !json.starts_with('{') || !CANONICAL_TOKENS.contains(&token) {
+        return None;
+    }
+    let require_changes = matches!(token, "superseded" | "superseded-pending");
+    let obj = parse_canonical_object(json, require_changes).ok()?;
+    let depends = obj.depends.unwrap_or_default();
+    let status = if let Some(status) = simple_status(token) {
+        status
+    } else if token == "superseded-pending" {
+        Status::SupersededPending(obj.changes.expect("required changes"))
+    } else {
+        Status::Superseded(obj.changes.expect("required changes"))
+    };
+    Some(CanonicalLine { status, depends })
+}
+
+struct CanonicalObject {
+    changes: Option<Vec<Change>>,
+    depends: Option<Vec<String>>,
+}
+
+fn parse_canonical_object(
+    json: &str,
+    require_changes: bool,
+) -> Result<CanonicalObject, serde_json::Error> {
+    struct ObjectVisitor {
+        require_changes: bool,
+    }
+
+    impl<'de> Visitor<'de> for ObjectVisitor {
+        type Value = CanonicalObject;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            if self.require_changes {
+                formatter.write_str("changes と任意の depends を持つオブジェクト")
+            } else {
+                formatter.write_str("depends を持つオブジェクト")
+            }
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let fields: &[&str] = if self.require_changes {
+                &["changes", "depends"]
+            } else {
+                &["depends"]
+            };
+            let mut changes: Option<Vec<CanonicalChange>> = None;
+            let mut depends: Option<Vec<String>> = None;
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "changes" if self.require_changes && changes.is_none() => {
+                        changes = Some(map.next_value()?);
+                    }
+                    "depends" if depends.is_none() => {
+                        depends = Some(map.next_value()?);
+                    }
+                    "changes" if self.require_changes => {
+                        return Err(de::Error::custom("重複したキー"));
+                    }
+                    "depends" => {
+                        return Err(de::Error::custom("重複したキー"));
+                    }
+                    _ => return Err(de::Error::unknown_field(&key, fields)),
+                }
+            }
+            let changes = if self.require_changes {
+                let list = changes.ok_or_else(|| de::Error::missing_field("changes"))?;
+                let list: Vec<Change> = list.into_iter().map(|item| item.0).collect();
+                if list.is_empty() {
+                    return Err(de::Error::custom("changes は1件以上必要です"));
+                }
+                Some(list)
+            } else {
+                None
+            };
+            let depends = if self.require_changes {
+                depends
+            } else {
+                Some(depends.ok_or_else(|| de::Error::missing_field("depends"))?)
+            };
+            if let Some(ref deps) = depends
+                && (deps.is_empty() || deps.iter().any(|target| !valid_target(target)))
+            {
+                return Err(de::Error::custom("depends の形式が不正です"));
+            }
+            Ok(CanonicalObject { changes, depends })
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_str(json);
+    let obj = deserializer.deserialize_map(ObjectVisitor { require_changes })?;
+    deserializer.end()?;
+    Ok(obj)
 }
 
 struct CanonicalChange(Change);
@@ -1076,7 +1238,9 @@ mod tests {
     // ADR 0025
 
     fn canonical(line: &str) -> Status {
-        parse_canonical_line(line).unwrap_or_else(|error| panic!("{line}: {error}"))
+        parse_canonical_line(line)
+            .unwrap_or_else(|error| panic!("{line}: {error}"))
+            .status
     }
 
     #[test]
@@ -1293,17 +1457,40 @@ mod tests {
     fn canonical_status_lines() {
         assert_eq!(
             parse_canonical_line("Status: accepted-pending"),
-            Ok(Status::AcceptedNotImplemented)
+            Ok(CanonicalLine {
+                status: Status::AcceptedNotImplemented,
+                depends: vec![],
+            })
         );
         assert_eq!(
             parse_canonical_line(
                 "Status: superseded [{\"part\":\"状態\",\"by\":[\"docs/adr/0002-x.md\"]}]"
             ),
-            Ok(Status::Superseded(vec![change(
-                Some("状態"),
-                &["docs/adr/0002-x.md"]
-            )]))
+            Ok(CanonicalLine {
+                status: Status::Superseded(vec![change(Some("状態"), &["docs/adr/0002-x.md"])]),
+                depends: vec![],
+            })
         );
+        assert_eq!(
+            parse_canonical_line(r#"Status: accepted-pending {"depends":["docs/adr/0001-a.md"]}"#),
+            Ok(CanonicalLine {
+                status: Status::AcceptedNotImplemented,
+                depends: vec!["docs/adr/0001-a.md".to_owned()],
+            })
+        );
+        assert_eq!(
+            parse_canonical_line(
+                r#"Status: superseded {"changes":[{"part":null,"by":["docs/adr/0002-b.md"]}],"depends":["docs/adr/0001-a.md"]}"#
+            ),
+            Ok(CanonicalLine {
+                status: Status::Superseded(vec![change(None, &["docs/adr/0002-b.md"])]),
+                depends: vec!["docs/adr/0001-a.md".to_owned()],
+            })
+        );
+        assert!(is_reserved("proposed {}"));
+        assert!(is_reserved("superseded {}"));
+        assert_eq!(parse("proposed {}"), Status::Unknown);
+        assert_eq!(parse("superseded {\"depends\":[]}"), Status::Unknown);
         for invalid in [
             "ステータス: 提案",
             "Status: 提案",
