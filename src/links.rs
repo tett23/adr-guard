@@ -24,6 +24,22 @@ enum Segment<'a> {
     },
 }
 
+/// リンク切れの診断（ADR 0039）。
+#[derive(Debug, PartialEq)]
+pub struct BrokenLink {
+    /// 1から始まる行番号
+    pub line: usize,
+    /// 元のリンク先
+    pub dest: String,
+}
+
+impl BrokenLink {
+    /// 報告の文（パスと行を除く）。
+    pub fn message(&self) -> String {
+        format!("リンク切れです: {}", self.dest)
+    }
+}
+
 /// 参照の誤り（ADR 0009、0019）。
 #[derive(Debug, PartialEq)]
 pub enum Problem {
@@ -207,6 +223,66 @@ pub fn check(
         self_number,
     };
     scan_with(content, &resolver)
+}
+
+/// 作業ツリー全体のファイル索引を使い、ADR 内の相対パスのリンク切れを検査・修復する（ADR 0039）。
+pub struct BrokenLinkContext<'a> {
+    adrs: &'a [String],
+    dirs: std::collections::HashSet<&'a str>,
+    files: std::collections::HashSet<&'a str>,
+    by_name: std::collections::HashMap<&'a str, Option<&'a str>>,
+}
+
+impl<'a> BrokenLinkContext<'a> {
+    /// 作業ツリーの ADR 一覧と全ファイル一覧から索引を構築する。
+    pub fn new(adrs: &'a [String], files: &'a [String]) -> Self {
+        let dirs = adrs.iter().map(|adr| dir_of(adr)).collect();
+        let file_set = files.iter().map(String::as_str).collect();
+        let mut by_name: std::collections::HashMap<&'a str, Option<&'a str>> =
+            std::collections::HashMap::new();
+        for file in files {
+            let name = file.rsplit('/').next().unwrap_or(file.as_str());
+            by_name
+                .entry(name)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(file.as_str()));
+        }
+        Self {
+            adrs,
+            dirs,
+            files: file_set,
+            by_name,
+        }
+    }
+
+    /// 文書内のリンク切れを検査し、一意に解決できるものを書き換えた本文、修正件数、直せない一覧を返す。
+    pub fn check(
+        &self,
+        doc: &str,
+        content: &str,
+        self_number: Option<&str>,
+    ) -> (String, usize, Vec<BrokenLink>) {
+        let resolver = Adrs {
+            doc,
+            adrs: self.adrs,
+            dirs: self.dirs.clone(),
+            self_number,
+        };
+        let mut count = 0;
+        let mut unfixable = Vec::new();
+        let fixed = lines_with_fences(content)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (line, verbatim))| {
+                if verbatim || is_definition(line) {
+                    line.to_owned()
+                } else {
+                    scan_broken_line(line, index + 1, &resolver, self, &mut count, &mut unfixable)
+                }
+            })
+            .collect();
+        (fixed, count, unfixable)
+    }
 }
 
 /// 行の中の参照の位置。`first` は `ADR` を含む最初の番号か、区切りに続く番号か。
@@ -525,6 +601,26 @@ fn qualified_text(text: &str) -> Option<(&str, &str)> {
 }
 
 /// `dir` からの相対パス `path` の、リポジトリのルートからのパス。
+/// `..` がリポジトリのルートより上に抜ける場合は None。
+fn resolve_repo_path(dir: &str, path: &str) -> Option<String> {
+    let (base, path) = match path.strip_prefix('/') {
+        Some(path) => ("", path),
+        None => (dir, path),
+    };
+    let mut parts = Vec::new();
+    for part in base.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// `dir` からの相対パス `path` の、リポジトリのルートからのパス。
 fn join(dir: &str, path: &str) -> String {
     let (base, path) = match path.strip_prefix('/') {
         Some(path) => ("", path),
@@ -543,6 +639,141 @@ fn join(dir: &str, path: &str) -> String {
             parts
         })
         .join("/")
+}
+
+/// テキスト区間を走査し、続く `[NNNN](...)` へ引き継ぐ修飾子の有無（`Some(q)` が修飾子あり、`Some(None)` が無修飾、`None` が連続終了）を返す。
+fn next_chain_from_text<'a>(
+    text: &'a str,
+    current: Option<Option<&'a str>>,
+    resolver: &impl Resolve,
+) -> Option<Option<&'a str>> {
+    let refs = references(text);
+    let mut qualifier: Option<&'a str> = None;
+    let mut last: Option<(usize, Option<&'a str>)> = None;
+    for reference in &refs {
+        if reference.first {
+            qualifier = word_before(text, reference.start)
+                .filter(|&(_, word)| resolver.qualifies(word))
+                .map(|(_, word)| word);
+        }
+        last = Some((reference.end, qualifier));
+    }
+    let only_separator = after_separator(text, 0) == Some(text.len());
+    if refs.is_empty() && only_separator {
+        current
+    } else {
+        last.filter(|&(end, _)| after_separator(text, end) == Some(text.len()))
+            .map(|(_, q)| q)
+    }
+}
+
+/// 非画像リンクの表示テキストが ADR 参照（`<修飾子> ADR <番号>`、外側の `<修飾子> [ADR <番号>]`、`ADR <番号>`、または連続参照 `<番号>`）に完全一致するか判定する。
+fn exact_adr_link_ref<'a>(
+    text: &'a str,
+    previous: Option<&'a str>,
+    chain: Option<Option<&'a str>>,
+    resolver: &impl Resolve,
+) -> Option<(Option<&'a str>, &'a str)> {
+    if let Some((word, number)) = qualified_text(text)
+        && resolver.qualifies(word)
+        && text.len() == word.len() + 5 + number.len()
+    {
+        return Some((Some(word), number));
+    }
+    if let Some(number) = text
+        .strip_prefix("ADR ")
+        .filter(|rest| rest.len() == 4 && number_at(rest, 0).is_some())
+    {
+        let outer = previous
+            .and_then(|prev| word_before(prev, prev.len()))
+            .filter(|&(_, word)| resolver.qualifies(word))
+            .map(|(_, word)| word);
+        return Some((outer, number));
+    }
+    let q = chain?;
+    (text.len() == 4 && number_at(text, 0).is_some()).then_some((q, text))
+}
+
+fn scan_broken_line(
+    line: &str,
+    line_number: usize,
+    resolver: &impl Resolve,
+    ctx: &BrokenLinkContext<'_>,
+    count: &mut usize,
+    unfixable: &mut Vec<BrokenLink>,
+) -> String {
+    let doc_dir = dir_of(resolver.doc());
+    let segments = segments(line);
+    let mut out = String::new();
+    let mut chain: Option<Option<&str>> = None;
+
+    for (i, segment) in segments.iter().enumerate() {
+        match *segment {
+            Segment::Text(text) => {
+                out.push_str(text);
+                chain = next_chain_from_text(text, chain, resolver);
+            }
+            Segment::InlineLink { raw, text, image } => {
+                let previous = match i.checked_sub(1).map(|j| &segments[j]) {
+                    Some(Segment::Text(prev)) => Some(*prev),
+                    _ => None,
+                };
+                let adr_ref = (!image)
+                    .then(|| exact_adr_link_ref(text, previous, chain, resolver))
+                    .flatten();
+                chain = if image { None } else { adr_ref.map(|(q, _)| q) };
+
+                let dest = &raw[text.len() + 3..raw.len() - 1];
+                let (dest_path, fragment) =
+                    dest.find('#').map_or((dest, ""), |at| dest.split_at(at));
+                if dest_path.is_empty()
+                    || dest.starts_with("http://")
+                    || dest.starts_with("https://")
+                    || dest.starts_with("mailto:")
+                {
+                    out.push_str(raw);
+                    continue;
+                }
+                let exists = resolve_repo_path(doc_dir, dest_path)
+                    .is_some_and(|resolved| ctx.files.contains(resolved.as_str()));
+                if exists {
+                    out.push_str(raw);
+                    continue;
+                }
+                let resolved_target = adr_ref
+                    .and_then(|(q, number)| match resolver.resolve(q, number) {
+                        Target::Found(path) => Some(path),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        let file_name = dest_path.rsplit('/').next().unwrap_or(dest_path);
+                        (!file_name.is_empty() && file_name != "." && file_name != "..")
+                            .then(|| ctx.by_name.get(file_name).and_then(|slot| *slot))
+                            .flatten()
+                            .map(str::to_owned)
+                    });
+                match resolved_target {
+                    Some(target) => {
+                        let new_dest = format!("{}{fragment}", relative(doc_dir, &target));
+                        out.push_str(&format!("[{text}]({new_dest})"));
+                        *count += 1;
+                    }
+                    None => {
+                        out.push_str(raw);
+                        unfixable.push(BrokenLink {
+                            line: line_number,
+                            dest: dest.to_owned(),
+                        });
+                    }
+                }
+            }
+            Segment::Opaque(raw) | Segment::RefLink { raw, .. } => {
+                out.push_str(raw);
+                chain = None;
+            }
+        }
+    }
+    out
 }
 
 /// 文書の参照を調べ、直せるものを直した内容と、誤りの一覧を返す。
@@ -586,7 +817,6 @@ fn scan_line(
                 let mut fixed = String::new();
                 let mut last = 0;
                 let mut qualifier: Option<(usize, &str)> = None;
-                let mut last_qualified: Option<(usize, &str)> = None;
                 let references = references(text);
                 for reference in &references {
                     if reference.first {
@@ -594,7 +824,6 @@ fn scan_line(
                             .filter(|&(_, word)| resolver.qualifies(word));
                     }
                     let q = qualifier.map(|(_, word)| word);
-                    last_qualified = q.map(|word| (reference.end, word));
                     let start = match qualifier {
                         Some((start, _)) if reference.first => start,
                         _ => reference.start,
@@ -626,14 +855,7 @@ fn scan_line(
                 }
                 fixed.push_str(&text[last..]);
                 out.push(fixed);
-                let only_separator = after_separator(text, 0) == Some(text.len());
-                chain = if references.is_empty() && only_separator {
-                    chain
-                } else {
-                    last_qualified
-                        .filter(|&(end, _)| after_separator(text, end) == Some(text.len()))
-                        .map(|(_, word)| word)
-                };
+                chain = next_chain_from_text(text, chain.map(Some), resolver).flatten();
             }
             Segment::InlineLink {
                 raw,
@@ -1463,5 +1685,67 @@ mod tests {
         for (from, to, expected) in cases {
             assert_eq!(relative(from, to), expected, "{from} -> {to}");
         }
+    }
+
+    #[test]
+    fn broken_link_context_repairs_and_detects_ambiguity() {
+        let adrs: Vec<String> = [
+            "docs/adr/0001-new.md",
+            "docs/adr/0002-b.md",
+            "docs/adr/0002-dup.md",
+            "docs/sub/adr/0003-sub.md",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let files: Vec<String> = [
+            "docs/adr/0001-new.md",
+            "docs/adr/0002-b.md",
+            "docs/adr/0002-dup.md",
+            "docs/sub/adr/0003-sub.md",
+            "docs/assets/pic.png",
+            "a/dup.png",
+            "b/dup.png",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let ctx = BrokenLinkContext::new(&adrs, &files);
+        let content = "\
+[ADR 0001](0001-old.md#sec)\r\n\
+[ADR 0002](0002-old.md)\r\n\
+[図](../../../../outside.png)\r\n\
+[図](pic.png#v1)\r\n\
+[図](dup.png)\r\n\
+";
+        let (fixed, count, broken) = ctx.check("docs/adr/0004-x.md", content, Some("0004"));
+        assert_eq!(count, 2);
+        assert_eq!(
+            fixed,
+            "\
+[ADR 0001](0001-new.md#sec)\r\n\
+[ADR 0002](0002-old.md)\r\n\
+[図](../../../../outside.png)\r\n\
+[図](../assets/pic.png#v1)\r\n\
+[図](dup.png)\r\n\
+"
+        );
+        assert_eq!(
+            broken,
+            vec![
+                BrokenLink {
+                    line: 2,
+                    dest: "0002-old.md".to_owned()
+                },
+                BrokenLink {
+                    line: 3,
+                    dest: "../../../../outside.png".to_owned()
+                },
+                BrokenLink {
+                    line: 5,
+                    dest: "dup.png".to_owned()
+                },
+            ]
+        );
     }
 }

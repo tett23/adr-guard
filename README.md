@@ -24,7 +24,7 @@ adr-guard は、この規則をgitのpre-commit hook、Claude CodeとCodexのhoo
 - `docs/adr/` から `docs/<モジュール>/adr/` への移動も、コミット済みのADRの移動として拒否する。移す場合は、新しい場所に新しいADRを作成する。
 - 文書（`.md`）の中のADRの参照（`ADR 0001` の形）には、ADRのファイルへのリンクを付ける（例：`[ADR 0001](docs/adr/0001-xxx.md)`、続く番号は `[ADR 0005](...)、[0006](...)`）。インラインのコード、コードブロック、リンクのテキストの中と、ADR自身の番号は対象外。参照先のADRが見つからない番号は検査しない。
 - ほかのモジュールやディレクトリのADRは、`golem-driver ADR 0015`、`docs/adr ADR 0187` のように前に修飾子を付けて書く。修飾子のディレクトリ（`docs/golem-driver/adr/`、`docs/adr/`）のADRへ `[golem-driver ADR 0015](...)` の形でつなぐ（[ADR 0019](docs/adr/0019-module-qualified-adr-references.md)）。`-` か `/` を含む修飾子の参照先が無ければ誤りとし、すでにあるリンクのリンク先が修飾子と食い違うものや、修飾子がリンクの外にあるもの（`golem-driver [ADR 0015](...)`）も誤りとする。
-- シンボリックリンクの `.md` は、ADRの参照の検査（`links`、pre-commit hook）と書きかえ（`links --fix`、`renumber`）の対象にしない。実体のファイルを実体のパスで検査する（[ADR 0020](docs/adr/0020-skip-symlinked-documents.md)）。
+- シンボリックリンクの `.md` は、ADRの参照の検査（`links`、pre-commit hook）と書きかえ（`links --fix`、`fix`、`renumber`）の対象にしない。実体のファイルを実体のパスで検査する（[ADR 0020](docs/adr/0020-skip-symlinked-documents.md)）。
 
 ## サブコマンド
 
@@ -42,6 +42,7 @@ adr-guard は、この規則をgitのpre-commit hook、Claude CodeとCodexのhoo
 | `adr-guard unimplemented [--status\|--paths] [--scope <ディレクトリ>]` | ステータスが `accepted-pending`、`superseded-pending`、または `採択（未実装）`（か `Accepted (not implemented)`）の、採択されたがまだ実装されていないADRのパスを一覧する。`--status` では `<ステータス><タブ><パス>` で出力する。`--scope` は指定ディレクトリ以下に絞る。作業ツリー外、存在しないディレクトリ、通常ファイル、シンボリックリンク経由の指定は終了コード 1。オプションの値の欠落や重複は 64（[ADR 0029](docs/adr/0029-scope-unimplemented-adrs.md)）。`--paths` は `list` と同じ |
 | `adr-guard list\|proposed\|unimplemented --recursive [--dir <ディレクトリ>] [--depth <N>]` | ディレクトリ（省けば現在のディレクトリ）の下のリポジトリを探し、各リポジトリのすべての worktree の ADR を、重複を除いて `<リポジトリ><タブ><行>` で一覧する。`--depth` で探す深さを限る（[ADR 0033](docs/adr/0033-list-adrs-across-repositories.md)）。`--paths` を付けると、同じ ADR を1行にして（主な作業ツリーを優先）、現在のディレクトリからの相対パスだけを出す（[ADR 0035](docs/adr/0035-paths-relative-to-current-directory.md)） |
 | `adr-guard links [--fix [--include-committed]] [--commits]` | 作業ツリーの `.md` にある、リンクの無いADRの参照と、修飾子の付いた参照の誤りを報告する。`--fix` でリンクに置きかえ、修飾子の付いたリンクを直す（コミット済みのADRは `--include-committed` を付けたときだけ）。`--commits` を付けると、リンクの無いコミットハッシュ（7〜40文字の小文字の16進数で、リポジトリのコミットに解決するもの）も報告し、`--fix` で `origin` のGitHubのコミットへのリンクにする（[ADR 0017](docs/adr/0017-link-commit-hashes.md)） |
+| `adr-guard fix [--dry-run] [--adr-links] [--broken-links] [--commits] [--ai]` | コミット済みADRを含むすべてのADR（`.md`）の本文について、未リンクのADR参照、相対パスのリンク切れ、未リンクのコミットハッシュを検査して修復する。項目オプション無指定時は全項目（`origin` が GitHub でなければ `--commits` を除く）を実行し、`--dry-run` ではファイルを書きかえずに予定だけを表示する（[ADR 0039](docs/adr/0039-fix-committed-adr-body-and-broken-links.md)） |
 | `adr-guard check-status` | 作業ツリーのすべてのADRについて、ステータスの行がちょうど1つあるかと、新形式の JSON（`changes` / `depends`）の構文を検査する |
 | `adr-guard check-numbers` | 各ADRのディレクトリの直下で、同じ番号のADRが2つ以上ないかを検査する |
 | `adr-guard renumber [--dry-run]` | 重複したADRの番号を振りなおし、ファイル名・タイトルの行・リンクを直す。`--dry-run` では一覧だけを表示する |
