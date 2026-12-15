@@ -5,7 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::{Output, adr_paths, git, relpath, status, work_tree_files_in};
+use serde_json::{Value, json};
+
+use crate::{Output, adr_paths, ai, git, relpath, status, work_tree_files_in};
 
 /// `--recursive` のオプション。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +124,7 @@ impl Repository {
 fn entries(
     dir: &Path,
     include: &impl Fn(Option<&status::StatusLine>) -> bool,
-) -> Option<Vec<(String, String)>> {
+) -> Option<Vec<(String, Option<String>)>> {
     let (root, files) = work_tree_files_in(dir)?;
     Some(
         adr_paths(&files)
@@ -132,8 +134,7 @@ fn entries(
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default();
                 let line = status::status(&content);
-                include(line.as_ref())
-                    .then(|| (path, line.map_or(String::new(), |line| line.raw.to_owned())))
+                include(line.as_ref()).then(|| (path, line.map(|line| line.raw.to_owned())))
             })
             .collect(),
     )
@@ -144,38 +145,42 @@ pub fn run(
     command: &str,
     output: Output,
     options: &Options,
+    ai: bool,
     include: impl Fn(Option<&status::StatusLine>) -> bool,
 ) -> ExitCode {
+    let fail = |message: String| -> ExitCode {
+        if ai {
+            ai::error(command, &message)
+        } else {
+            eprintln!("{command}: {message}");
+            ExitCode::FAILURE
+        }
+    };
     let given = options.dir.unwrap_or(".");
     let base = match Path::new(given).canonicalize() {
         Ok(base) if base.is_dir() => base,
-        Ok(_) => {
-            eprintln!("{command}: {given}: ディレクトリではありません");
-            return ExitCode::FAILURE;
-        }
-        Err(error) => {
-            eprintln!("{command}: {given}: {error}");
-            return ExitCode::FAILURE;
-        }
+        Ok(_) => return fail(format!("{given}: ディレクトリではありません")),
+        Err(error) => return fail(format!("{given}: {error}")),
     };
     let with_status = output == Output::Status;
     let cwd = match std::env::current_dir().and_then(|cwd| cwd.canonicalize()) {
         Ok(cwd) => cwd,
-        Err(error) => {
-            eprintln!("{command}: 現在のディレクトリを解決できませんでした: {error}");
-            return ExitCode::FAILURE;
+        Err(error) => return fail(format!("現在のディレクトリを解決できませんでした: {error}")),
+    };
+    let mut errors = Vec::new();
+    let mut record_error = |path: String, message: &str| {
+        if ai {
+            errors.push(json!({ "path": path, "message": message }));
+        } else {
+            eprintln!("{command}: {path}: {message}");
+            errors.push(Value::Null);
         }
     };
-    let mut failed = false;
     let mut repositories: BTreeMap<PathBuf, Repository> = BTreeMap::new();
     for root in find_roots(&base, 0, options.depth) {
         let root = root.canonicalize().unwrap_or(root);
         let Some(common) = common_dir(&root) else {
-            eprintln!(
-                "{command}: {}: リポジトリを読めませんでした",
-                root.display()
-            );
-            failed = true;
+            record_error(root.display().to_string(), "リポジトリを読めませんでした");
             continue;
         };
         if let Some(repository) = repositories.get_mut(&common) {
@@ -183,11 +188,7 @@ pub fn run(
             continue;
         }
         let Some(worktrees) = worktrees(&root) else {
-            eprintln!(
-                "{command}: {}: リポジトリを読めませんでした",
-                root.display()
-            );
-            failed = true;
+            record_error(root.display().to_string(), "リポジトリを読めませんでした");
             continue;
         };
         repositories.insert(
@@ -199,7 +200,7 @@ pub fn run(
         );
     }
 
-    let mut lines: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+    let mut lines: BTreeMap<String, BTreeSet<(String, Option<String>)>> = BTreeMap::new();
     // --paths: (リポジトリの名前, ADR のパス) ごとに選んだ worktree。主な作業ツリーを優先し、
     // なければパスがバイト順で最初のもの (ADR 0035)
     let mut chosen: BTreeMap<(String, String), (bool, PathBuf)> = BTreeMap::new();
@@ -227,21 +228,76 @@ pub fn run(
                             })
                             .or_insert(candidate);
                     }
-                    collected.extend(
-                        found.into_iter().map(|(path, raw)| {
-                            (path, if with_status { raw } else { String::new() })
-                        }),
-                    );
+                    collected.extend(found.into_iter().map(|(path, raw)| {
+                        let stored = if !with_status {
+                            None
+                        } else if ai {
+                            raw
+                        } else {
+                            Some(raw.unwrap_or_default())
+                        };
+                        (path, stored)
+                    }));
                 }
                 None => {
-                    eprintln!(
-                        "{command}: {}: ADRを列挙できませんでした",
-                        worktree.path.display()
+                    record_error(
+                        worktree.path.display().to_string(),
+                        "ADRを列挙できませんでした",
                     );
-                    failed = true;
                 }
             }
         }
+    }
+
+    let failed = !errors.is_empty();
+    let code = if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    };
+    if ai {
+        let items: Vec<Value> = if output == Output::Paths {
+            chosen
+                .iter()
+                .map(|((name, path), (_, worktree))| {
+                    json!({
+                        "repository": name,
+                        "path": relpath::relative_path(&cwd, &worktree.join(path)),
+                    })
+                })
+                .collect()
+        } else {
+            lines
+                .iter()
+                .flat_map(|(name, entries)| {
+                    entries.iter().map(move |(path, raw)| {
+                        if with_status {
+                            json!({
+                                "repository": name,
+                                "path": path,
+                                "status": raw,
+                            })
+                        } else {
+                            json!({
+                                "repository": name,
+                                "path": path,
+                            })
+                        }
+                    })
+                })
+                .collect()
+        };
+        return ai::respond_with(
+            command,
+            !failed,
+            json!({
+                "recursive": true,
+                "mode": output.name(),
+                "items": items,
+                "errors": errors,
+            }),
+            code,
+        );
     }
 
     let out: String = if output == Output::Paths {
@@ -257,7 +313,7 @@ pub fn run(
             .flat_map(|(name, entries)| {
                 entries.iter().map(move |(path, raw)| {
                     if with_status {
-                        format!("{name}\t{raw}\t{path}\n")
+                        format!("{name}\t{}\t{path}\n", raw.as_deref().unwrap_or(""))
                     } else {
                         format!("{name}\t{path}\n")
                     }
@@ -266,9 +322,5 @@ pub fn run(
             .collect()
     };
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
-    if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    code
 }
