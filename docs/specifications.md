@@ -68,7 +68,7 @@
 ### サブコマンド
 
 - オプションは、サブコマンドの後ろならどの位置に置いてもよい。同じオプションを2回付けた場合や、受け付けないオプションを付けた場合は引数の誤りとする。
-- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]] [--commits]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed`、`unimplemented` に受け付けない引数が付いた場合（`--dir`、`--depth` を `--recursive` なしで付けた、`--scope` と `--recursive` を一緒に付けた、値を取るオプションの値が無いか `--` で始まる、`--depth` の値が0以上の整数でない、同じオプションが二つ以上ある、`--paths` と `--status` を一緒に付けたを含む。[ADR 0033](adr/0033-list-adrs-across-repositories.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）も同じ。
+- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]] [--commits]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed`、`unimplemented` に受け付けない引数が付いた場合（`--dir`、`--depth` を `--recursive` なしで付けた、`--scope` と `--recursive` を一緒に付けた、値を取るオプションの値が無いか `--` で始まる、`--depth` の値が0以上の整数でない、同じオプションが二つ以上ある、`--paths` と `--status` を一緒に付けたを含む。[ADR 0033](adr/0033-list-adrs-across-repositories.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）も同じ。
 - `adr-guard --version`、`adr-guard -V`（[ADR 0003](adr/0003-version-and-help-options.md)）
   - `adr-guard <Cargo.toml の version>` の1行を標準出力に表示し、終了コード0で終わる。
 - `adr-guard --help`、`adr-guard -h`（[ADR 0003](adr/0003-version-and-help-options.md)）
@@ -94,15 +94,17 @@
   - `<base>..<head>` のマージ以外の各コミットを、親コミットとの差分で検査する。
   - `<base>` がコミットとして存在しなければ、`<head>` から辿れるすべてのコミットを検査する。
   - 違反したコミットとファイルをすべて表示し、1件でもあれば終了コード1で終わる。
-- `adr-guard trace [--reverse] [--list|--graph] <path>`（[ADR 0023](adr/0023-trace-amendments.md)）
+- `adr-guard trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>`（[ADR 0023](adr/0023-trace-amendments.md)、[0030](adr/0030-trace-amendments-in-reverse.md)、[0036](adr/0036-trace-both-directions-and-depth.md)）
   - 作業ツリー内の起点からステータス行の修正先を記載順に深さ優先でたどる。パス引数は絶対または呼び出し元からの相対パスで指定し、出力のパスはリポジトリルートからの相対パスとする。
   - 既定の `--list` はヘッダーなしの6列TSVで種別、元のパス、修正先のパス、部分名、変更の種類（`replace`、`supplement`、`note`）、注記を出す。起点は `root` で第三列にそのパスを置き、第五列と第六列を空にする。修正先ごとに `edge` を出し、注記の種類の変更は第三列を空にした `edge` を1行出す。合流先の子は一度だけ展開する（[ADR 0025](adr/0025-extend-canonical-status-amendments.md)）。
   - `superseded` と `superseded-pending` のADRの修正先を展開する。URL の修正先は葉とし、展開しない。
   - `--graph` は枝線で親子関係を描き、合流先に `[表示済み]` を付ける。補足には ` (補足)`、置換の注記には ` (<注記>)` を付け、注記の種類は `<部分名>: <注記>` と表示する。両形式でフィールド内のバックスラッシュ、タブ、CR、LF はエスケープする。
-  - 正常時は終了コード0とする。到達範囲の循環、参照先の欠落や曖昧さ、読み込みや構文のエラーは標準エラーに出し、標準出力を空にして1で終わる。オプションの併用や引数の過不足は64で終わる。
+  - 正常時は終了コード0とする。到達範囲の循環、参照先の欠落や曖昧さ、読み込みや構文のエラーは標準エラーに出し、標準出力を空にして1で終わる。オプションの併用や重複、引数の過不足、`--depth` の値欠落や `--` 始まりや0以上の整数でない値は64で終わる。
   - `--reverse` は起点を修正先とするADRへさかのぼる（[ADR 0030](adr/0030-trace-amendments-in-reverse.md)）。`--list` と `--graph` のどちらとも併用できる。ローカルの置換・補足を、参照元のルートからの相対パスの昇順で深さ優先にたどる。同じ参照元と修正先の間の辺は、ステータス行に現れる順で出力する。合流先は一度だけ展開する。
+  - `--both` は起点から逆方向と順方向をそれぞれ独立にたどり、逆方向を先、順方向を後に出力する（[ADR 0036](adr/0036-trace-both-directions-and-depth.md)）。`--reverse` とは併用できない。`--list` では `root` 行を先頭に1行だけ出し、`--graph` では逆方向の直下の辺と順方向の直下の辺を合わせた並びに対して枝線（`├── `、`└── `）と後続の縦線（`│   `、`    `）を決める。
+  - `--depth <N>` は起点からたどる最大段数を0以上の整数で制限する（[ADR 0036](adr/0036-trace-both-directions-and-depth.md)）。順方向、`--reverse`、`--both` のいずれとも併用でき、深さ `N` の節点から先は展開しない。`--depth 0` では起点だけを出すが、起点と（`--reverse` と `--both` では）逆引き索引と構文の検査は行う。
   - 逆引きのTSVでも第2列は元のパス、第3列は修正先とする。`--graph` では逆にたどった辺を `部分名 <- 元のADR` と表示し、補足、注記、合流先の表示は順方向に従う。
-  - 逆引きは作業ツリー全体のステータス行から索引を作る。読み込み、構文、ローカルの修正先の解決に失敗した場合は標準出力を空にして終了コード1にする。循環を調べる範囲は起点から逆向きに到達した部分に限る。
+  - 逆引きと `--both` は作業ツリー全体のステータス行から索引を作る。読み込み、構文、ローカルの修正先の解決に失敗した場合は標準出力を空にして終了コード1にする。循環を調べる範囲は各方向の到達範囲（`--depth` 指定時は制限内の範囲）に限る。
 - `adr-guard context <path>`（[ADR 0031](adr/0031-list-implementation-context.md)）
   - パスは `trace` と同じ規則で解決する。起点から順方向と逆方向を別々にたどり、到達したローカルADRと変更を出す。逆方向で見つけたADRを起点とする順方向の探索は行わない。一覧に載るADRの注記と外部URLへの変更を含める。外部URLは取得しない。
   - ヘッダーなしの7列TSVで、種別、リポジトリ相対パス、正規化したステータス、修正先、部分名、変更の種類、注記を順に出す。フィールドのエスケープとLFのレコード末尾は `trace --list` と同じである。

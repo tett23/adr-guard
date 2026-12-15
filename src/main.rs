@@ -42,7 +42,7 @@ const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミ
 /// `links --commits` の最後の案内（ADR 0017）。
 const COMMITS_ADVICE: &str =
     "コミットハッシュは --commits を付けて修正します（adr-guard links --fix --commits）。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse] [--list|--graph] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]] [--commits]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]] [--commits]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -126,10 +126,12 @@ ADRとステータス:
     --allow-status, --allow-links, --allow-renumber  pre-commit と同じ。
     終了コード: 0 問題なし、1 違反あり
 
-  adr-guard trace [--reverse] [--list|--graph] <path>
+  adr-guard trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>
     指定したADRから修正先をたどる。既定と --list は種別、元のパス、修正先、部分名、変更の種類、注記の
     6列のTSVを出力する。--graph は変更部分と修正先を枝線で表示する。URL の修正先と注記はたどらない。
-    --reverse  指定ADRから、それを修正先とする元のADRへさかのぼる。
+    --reverse    指定ADRから、それを修正先とする元のADRへさかのぼる。
+    --both       指定ADRから元のADRと修正先のADRの両方向をたどる（--reverse とは併用できない）。
+    --depth <N>  起点からたどる最大段数を0以上の整数で指定する。0なら起点だけを出す。
     参照切れや循環は終了コード1で報告する。逆引き用の索引を作れない場合も終了コード1にする。
 
   context <パス>  指定ADRと、その前後の変更に関係するADRを7列のTSVで表示する。
@@ -283,7 +285,8 @@ enum Subcommand<'a> {
     Trace {
         path: &'a str,
         graph: bool,
-        reverse: bool,
+        direction: trace::Direction,
+        depth: Option<usize>,
     },
     Context {
         path: &'a str,
@@ -340,6 +343,49 @@ pub enum Output {
     Paths,
 }
 
+fn option_value(next: Option<&str>) -> Option<&str> {
+    next.filter(|value| !value.starts_with("--"))
+}
+
+/// `trace` の引数（ADR 0023、0030、0036）。
+fn parse_trace_args<'a>(args: &'a [String]) -> Option<Subcommand<'a>> {
+    let mut reverse = false;
+    let mut both = false;
+    let mut list = false;
+    let mut graph = false;
+    let mut depth = None;
+    let mut path = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--reverse" if !reverse => reverse = true,
+            "--both" if !both => both = true,
+            "--list" if !list => list = true,
+            "--graph" if !graph => graph = true,
+            "--depth" if depth.is_none() => {
+                depth = Some(option_value(args.next())?.parse::<usize>().ok()?);
+            }
+            arg if arg.starts_with("--") => return None,
+            arg if path.is_none() => path = Some(arg),
+            _ => return None,
+        }
+    }
+    if (reverse && both) || (list && graph) {
+        return None;
+    }
+    let direction = match (reverse, both) {
+        (true, _) => trace::Direction::Reverse,
+        (_, true) => trace::Direction::Both,
+        _ => trace::Direction::Forward,
+    };
+    Some(Subcommand::Trace {
+        path: path?,
+        graph,
+        direction,
+        depth,
+    })
+}
+
 /// `list`、`proposed`、`unimplemented` の引数。値を取るオプションは、値が `--` で始まれば値が無いとみなす
 /// （ADR 0029、0033）。
 fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcommand<'a>> {
@@ -350,18 +396,17 @@ fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcomman
     let mut dir = None;
     let mut depth = None;
     let mut args = args.iter().map(String::as_str);
-    let value = |next: Option<&'a str>| next.filter(|value| !value.starts_with("--"));
     while let Some(arg) = args.next() {
         match arg {
             "--status" if !status => status = true,
             "--paths" if !paths => paths = true,
             "--recursive" if !recursive => recursive = true,
             "--scope" if command == "unimplemented" && scope.is_none() => {
-                scope = Some(value(args.next())?);
+                scope = Some(option_value(args.next())?);
             }
-            "--dir" if dir.is_none() => dir = Some(value(args.next())?),
+            "--dir" if dir.is_none() => dir = Some(option_value(args.next())?),
             "--depth" if depth.is_none() => {
-                depth = Some(value(args.next())?.parse::<usize>().ok()?);
+                depth = Some(option_value(args.next())?.parse::<usize>().ok()?);
             }
             _ => return None,
         }
@@ -392,6 +437,9 @@ fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcomman
 /// 引数を解釈する。誤りがあればNone。オプション（`--` で始まるもの）はサブコマンドの後ろのどこにあってもよい。
 fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
     let (command, rest) = args.split_first()?;
+    if command == "trace" {
+        return parse_trace_args(rest);
+    }
     if matches!(command.as_str(), "list" | "proposed" | "unimplemented") {
         return parse_listing_args(command, rest);
     }
@@ -401,7 +449,6 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         .partition(|arg| arg.starts_with("--"));
     let accepted: &[&str] = match command.as_str() {
         "pre-commit" | "check-range" => &["--allow-status", "--allow-links", "--allow-renumber"],
-        "trace" => &["--graph", "--list", "--reverse"],
         "renumber" => &["--dry-run"],
         "claude-hook" | "codex-hook" => &["--allow-status"],
         "links" => &["--fix", "--include-committed", "--commits"],
@@ -418,11 +465,6 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         renumber: has("--allow-renumber"),
     };
     match (command.as_str(), positional.as_slice()) {
-        ("trace", [path]) if !has("--graph") || !has("--list") => Some(Subcommand::Trace {
-            path,
-            graph: has("--graph"),
-            reverse: has("--reverse"),
-        }),
         ("context", [path]) => Some(Subcommand::Context { path }),
         ("pre-commit", []) => Some(Subcommand::PreCommit { allow }),
         ("claude-hook", []) => Some(Subcommand::ClaudeHook { allow }),
@@ -450,8 +492,9 @@ fn main() -> ExitCode {
         Some(Subcommand::Trace {
             path,
             graph,
-            reverse,
-        }) => trace::run(path, graph, reverse),
+            direction,
+            depth,
+        }) => trace::run(path, graph, direction, depth),
         Some(Subcommand::Context { path }) => trace::run_context(path),
         Some(Subcommand::PreCommit { allow }) => pre_commit(allow),
         Some(Subcommand::ClaudeHook { allow }) => claude_hook(allow),

@@ -1,6 +1,6 @@
 # ADR 0036: trace で前後の ADR を両方向と深さ指定でたどる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
