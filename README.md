@@ -47,6 +47,7 @@ adr-guard は、この規則をgitのpre-commit hook、Claude CodeとCodexのhoo
 | `adr-guard check-numbers` | 各ADRのディレクトリの直下で、同じ番号のADRが2つ以上ないかを検査する |
 | `adr-guard renumber [--dry-run]` | 重複したADRの番号を振りなおし、ファイル名・タイトルの行・リンクを直す。`--dry-run` では一覧だけを表示する |
 | `adr-guard --version [--ai]`、`-V [--ai]` | バージョンを表示する |
+| `adr-guard` | 引数なしで起動すると、バージョン、概要、全サブコマンドの一覧、および `help` の使い方を標準出力に表示し、終了コード 0 で終わる（[ADR 0041](docs/adr/0041-no-args-command-overview.md)） |
 | `adr-guard help [<subcommand>] [--human\|--ai]` | ヘルプを表示する。`<subcommand>` を指定すると、そのサブコマンドだけのヘルプを表示する。既定の `--human` では人間向けの解説を出し、`--ai` では全サブコマンド（または指定サブコマンド）の仕様を JSON で返す（[ADR 0037](docs/adr/0037-ai-json-output-and-help-format.md)、[0040](docs/adr/0040-help-subcommand.md)） |
 
 - `--allow-status`：コミット済みのADRで、ステータスの行の変更を許可する（`pre-commit`、`claude-hook`、`codex-hook`、`check-range`）。許可された状態遷移、新形式への移行、ステータスの行が無かったADRへの1行の追加が許可される。付けないと、ステータスの行も変更できない。

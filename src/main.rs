@@ -316,6 +316,7 @@ struct Allow {
 }
 
 enum Subcommand<'a> {
+    Overview,
     Trace {
         path: &'a str,
         graph: bool,
@@ -601,7 +602,12 @@ fn parse_help_args(args: &[String]) -> Option<Parsed<'_>> {
 
 /// 引数を解釈する。誤りがあればNone。オプション（`--` で始まるもの）はサブコマンドの後ろのどこにあってもよい。
 fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
-    let (command, rest) = args.split_first()?;
+    let Some((command, rest)) = args.split_first() else {
+        return Some(Parsed {
+            command: Subcommand::Overview,
+            ai: false,
+        });
+    };
     if command == "help" {
         return parse_help_args(rest);
     }
@@ -683,6 +689,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args) {
         Some(Parsed { command, ai }) => match command {
+            Subcommand::Overview => {
+                print!("{}", ai::overview_human(env!("CARGO_PKG_VERSION")));
+                ExitCode::SUCCESS
+            }
             Subcommand::Trace {
                 path,
                 graph,

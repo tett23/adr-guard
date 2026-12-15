@@ -515,13 +515,67 @@ mod options {
 
     #[test]
     fn usage_mentions_options() {
-        let (code, _, stderr) = run(&[]);
+        let (code, _, stderr) = run(&["--unknown"]);
         assert_eq!(code, 64);
         assert!(stderr.contains("--version"), "{stderr}");
         assert!(
             stderr.contains("help [<subcommand>] [--human|--ai]"),
             "{stderr}"
         );
+    }
+
+    #[test]
+    fn adr0041_i1_i2_no_args_lists_subcommands_and_help() {
+        let (code, stdout, stderr) = run(&[]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert!(
+            stdout.starts_with(&format!("adr-guard {}\n", env!("CARGO_PKG_VERSION"))),
+            "{stdout}"
+        );
+        for guide in [
+            "使い方: adr-guard <サブコマンド> [オプション]",
+            "adr-guard help\n",
+            "adr-guard help --ai\n",
+            "adr-guard help <subcommand>\n",
+            "adr-guard help <subcommand> --ai\n",
+        ] {
+            assert!(stdout.contains(guide), "missing {guide:?} in:\n{stdout}");
+        }
+
+        let (ai_code, ai_stdout, ai_stderr) = run(&["help", "--ai"]);
+        assert_eq!((ai_code, ai_stderr.as_str()), (0, ""));
+        let v: serde_json::Value = serde_json::from_str(ai_stdout.trim()).unwrap();
+        let subcommands = v["subcommands"].as_array().unwrap();
+        for entry in subcommands {
+            let name = entry["name"].as_str().unwrap();
+            assert!(
+                stdout.contains(&format!("  {name}")),
+                "missing subcommand {name} in:\n{stdout}"
+            );
+            for alias in entry["aliases"].as_array().unwrap() {
+                let alias = alias.as_str().unwrap();
+                assert!(
+                    stdout.contains(alias),
+                    "missing alias {alias} in:\n{stdout}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adr0041_i3_invalid_args_still_fail_with_usage() {
+        for args in [
+            &["--unknown"][..],
+            &["--help"],
+            &["-h"],
+            &["unknown-cmd"],
+            &["--version", "--unknown"],
+        ] {
+            let (code, stdout, stderr) = run(args);
+            assert_eq!(code, 64, "{args:?}");
+            assert!(stdout.is_empty(), "{args:?}: {stdout}");
+            assert!(stderr.starts_with("usage:"), "{args:?}: {stderr}");
+        }
     }
 
     #[test]
