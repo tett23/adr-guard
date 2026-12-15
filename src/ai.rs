@@ -308,6 +308,21 @@ pub fn help_json(version: &str) -> Value {
                 &[0, 1, 64],
             ),
             subcommand(
+                "fix",
+                &[],
+                "adr-guard fix [--dry-run] [--adr-links] [--broken-links] [--commits] [--ai]",
+                "コミット済みのADRを含むすべてのADR（.md）の本文のリンクを検査し、修正する。項目オプションを省くと、adr-links、broken-links、commits（origin が GitHub の場合）をすべて実行する。",
+                vec![
+                    flag("--dry-run", "ファイルを書きかえずに、修正予定と直せない問題だけを表示する。"),
+                    flag("--adr-links", "リンクの無いADRの参照と誤った修飾子リンクを修正する。"),
+                    flag("--broken-links", "相対パスのリンク切れを検査し、一意に特定できるリンク先へ修正する。"),
+                    flag("--commits", "リンクの無いコミットハッシュを修正する（origin が GitHub でなければ失敗する）。"),
+                    ai_flag(),
+                ],
+                vec![],
+                &[0, 1, 64],
+            ),
+            subcommand(
                 "check-status",
                 &[],
                 "adr-guard check-status [--ai]",

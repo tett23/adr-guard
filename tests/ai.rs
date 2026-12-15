@@ -186,7 +186,7 @@ fn adr0037_i1_i2_help_human_and_ai() {
     }
 
     let subcommands = json["subcommands"].as_array().unwrap();
-    assert_eq!(subcommands.len(), 16);
+    assert_eq!(subcommands.len(), 17);
     let expected_names: BTreeSet<&str> = [
         "pre-commit",
         "claude-hook",
@@ -199,6 +199,7 @@ fn adr0037_i1_i2_help_human_and_ai() {
         "proposed",
         "unimplemented",
         "links",
+        "fix",
         "check-status",
         "check-numbers",
         "renumber",
@@ -297,6 +298,16 @@ fn adr0037_i1_i2_help_human_and_ai() {
     assert_eq!(
         opt_names("links"),
         BTreeSet::from(["--fix", "--include-committed", "--commits", "--ai"])
+    );
+    assert_eq!(
+        opt_names("fix"),
+        BTreeSet::from([
+            "--dry-run",
+            "--adr-links",
+            "--broken-links",
+            "--commits",
+            "--ai"
+        ])
     );
     assert_eq!(opt_names("renumber"), BTreeSet::from(["--dry-run", "--ai"]));
 }

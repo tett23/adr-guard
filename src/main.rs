@@ -13,6 +13,7 @@
 //! - `adr-guard deps [<path>]`: ADRの依存関係をたどり、依存順や依存グラフを表示する（ADR 0038）。
 //! - `adr-guard check-numbers`、`adr-guard renumber [--dry-run]`: ADRの番号の重複を検査・修復する（ADR 0018）。
 //! - `adr-guard links [--fix [--include-committed]] [--commits]`: リンクの無いADRの参照とコミットハッシュを検査・修正する（ADR 0009、0017）。
+//! - `adr-guard fix [--dry-run] [--adr-links] [--broken-links] [--commits]`: コミット済みADRを含むすべてのADR本文のリンクを検査・修正する（ADR 0039）。
 //! - `adr-guard check-status`: ADRのステータスの行（`ステータス:` か `Status:`）がちょうど1つあるか検査する（ADR 0012）。
 //! - `adr-guard --version`、`adr-guard --help`: バージョンとヘルプを表示する（ADR 0003、0009）。
 
@@ -45,7 +46,7 @@ const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミ
 /// `links --commits` の最後の案内（ADR 0017）。
 const COMMITS_ADVICE: &str =
     "コミットハッシュは --commits を付けて修正します（adr-guard links --fix --commits）。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|deps [<path>] [--reverse|--both] [--list|--graph|--order] [--depth <N>] [--unimplemented] [--scope <ディレクトリ>] [--ai]|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|--help [--human|--ai]>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|deps [<path>] [--reverse|--both] [--list|--graph|--order] [--depth <N>] [--unimplemented] [--scope <ディレクトリ>] [--ai]|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|fix [--dry-run] [--adr-links] [--broken-links] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|--help [--human|--ai]>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -216,6 +217,16 @@ ADRとステータス:
                          浅いクローンでは古いコミットを解決できない（CIでは fetch-depth: 0）。
     終了コード: 0 リンクの無い参照なし（--fix では、修正後に残っていない）、1 残っている
 
+  adr-guard fix [--dry-run] [--adr-links] [--broken-links] [--commits] [--ai]
+    コミット済みのADRを含むすべてのADR（.md）の本文のリンクを検査し、修正する。
+    項目オプションを省くと、adr-links、broken-links、commits（origin が GitHub の場合）をすべて実行する。
+    --dry-run       ファイルを書きかえずに、修正予定と直せない問題だけを表示する。
+    --adr-links     リンクの無いADRの参照と誤った修飾子リンクを修正する。
+    --broken-links  相対パスのリンク切れを検査し、一意に特定できるリンク先へ修正する。
+    --commits       リンクの無いコミットハッシュを修正する（origin が GitHub でなければ失敗する）。
+    --ai            結果を標準出力に1行のJSONで出し、標準エラーを空にする。
+    終了コード: 0 直せない問題なし、1 直せない問題ありまたは失敗、64 引数の誤り
+
   adr-guard check-status
     作業ツリーのすべてのADR（.md）について、ステータスの行がちょうど1つあるか、新形式の JSON（changes / depends）が正しいかを検査し、違反を標準エラーに表示する。
     CIから呼ぶ。
@@ -345,6 +356,12 @@ enum Subcommand<'a> {
     Links {
         fix: bool,
         include_committed: bool,
+        commits: bool,
+    },
+    Fix {
+        dry_run: bool,
+        adr_links: bool,
+        broken_links: bool,
         commits: bool,
     },
     CheckStatus,
@@ -575,6 +592,13 @@ fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
         "renumber" => &["--dry-run", "--ai"],
         "claude-hook" | "codex-hook" => &["--allow-status", "--ai"],
         "links" => &["--fix", "--include-committed", "--commits", "--ai"],
+        "fix" => &[
+            "--dry-run",
+            "--adr-links",
+            "--broken-links",
+            "--commits",
+            "--ai",
+        ],
         "--help" | "-h" => &["--human", "--ai"],
         "context" | "check-status" | "check-numbers" | "--version" | "-V" => &["--ai"],
         _ => &[],
@@ -598,6 +622,12 @@ fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
         ("links", []) if has("--fix") || !has("--include-committed") => Some(Subcommand::Links {
             fix: has("--fix"),
             include_committed: has("--include-committed"),
+            commits: has("--commits"),
+        }),
+        ("fix", []) => Some(Subcommand::Fix {
+            dry_run: has("--dry-run"),
+            adr_links: has("--adr-links"),
+            broken_links: has("--broken-links"),
             commits: has("--commits"),
         }),
         ("check-status", []) => Some(Subcommand::CheckStatus),
@@ -654,6 +684,12 @@ fn main() -> ExitCode {
                 include_committed,
                 commits,
             } => links(fix, include_committed, commits, ai),
+            Subcommand::Fix {
+                dry_run,
+                adr_links,
+                broken_links,
+                commits,
+            } => fix(dry_run, adr_links, broken_links, commits, ai),
             Subcommand::CheckStatus => check_status(ai),
             Subcommand::CheckNumbers => check_numbers(ai),
             Subcommand::Renumber { dry_run } => renumber(dry_run, ai),
@@ -1305,6 +1341,19 @@ fn scan_document(path: &str, content: &str, adrs: &[String]) -> (String, Vec<lin
     links::check(path, content, adrs, adr_number(path))
 }
 
+fn link_commits(root: &Path, repo: Option<&str>, content: String) -> (String, Vec<commits::Hit>) {
+    match repo {
+        Some(repo) => {
+            let texts: Vec<&str> = commits::candidates(&content)
+                .into_iter()
+                .map(|c| c.text)
+                .collect();
+            commits::link(&content, repo, &commits::resolve(root, &texts))
+        }
+        None => (content, Vec::new()),
+    }
+}
+
 /// `adr-guard links [--fix [--include-committed]] [--commits]`（ADR 0009、0017、0037）。
 fn links(fix: bool, include_committed: bool, commits: bool, ai: bool) -> ExitCode {
     let fail_err = |message: &str| -> ExitCode {
@@ -1348,16 +1397,7 @@ fn links(fix: bool, include_committed: bool, commits: bool, ai: bool) -> ExitCod
         };
         let (fixed, findings) = scan_document(path, &content, &adrs);
         // コミットハッシュ（ADR 0017）。ADRの参照の置きかえは行数を変えないため、行番号は元の文書と同じ
-        let (fixed, hits) = match &repo {
-            Some(repo) => {
-                let texts: Vec<&str> = commits::candidates(&fixed)
-                    .into_iter()
-                    .map(|c| c.text)
-                    .collect();
-                commits::link(&fixed, repo, &commits::resolve(&root, &texts))
-            }
-            None => (fixed, Vec::new()),
-        };
+        let (fixed, hits) = link_commits(&root, repo.as_deref(), fixed);
         if findings.is_empty() && hits.is_empty() {
             continue;
         }
@@ -1464,6 +1504,141 @@ fn links(fix: bool, include_committed: bool, commits: bool, ai: bool) -> ExitCod
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// `adr-guard fix [--dry-run] [--adr-links] [--broken-links] [--commits]`（ADR 0039）。
+fn fix(dry_run: bool, adr_links: bool, broken_links: bool, commits: bool, ai: bool) -> ExitCode {
+    let fail_err = |message: &str| -> ExitCode {
+        if ai {
+            ai::error("fix", message)
+        } else {
+            eprintln!("fix: {message}");
+            ExitCode::FAILURE
+        }
+    };
+    let Some((root, files)) = work_tree_files() else {
+        return fail_err("ADRを列挙できませんでした");
+    };
+    let all = !adr_links && !broken_links && !commits;
+    let run_adr_links = all || adr_links;
+    let run_broken_links = all || broken_links;
+    let want_commits = all || commits;
+    let repo = if want_commits {
+        match commits::origin_repo(&root) {
+            Some(repo) => Some(repo),
+            None if commits => {
+                return fail_err("origin が GitHub のリポジトリではありません");
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let mut checks: Vec<&'static str> = Vec::new();
+    if run_adr_links {
+        checks.push("adr-links");
+    }
+    if run_broken_links {
+        checks.push("broken-links");
+    }
+    if repo.is_some() {
+        checks.push("commits");
+    }
+
+    let adrs = adr_paths(&files);
+    let broken_ctx = run_broken_links.then(|| links::BrokenLinkContext::new(&adrs, &files));
+    let mut unfixable_count = 0usize;
+    let mut updated_files: Vec<Value> = Vec::new();
+    let mut unfixable_entries: Vec<Value> = Vec::new();
+
+    // シンボリックリンクは実体のパスで検査する（ADR 0020）
+    for path in adrs.iter().filter(|path| !is_symlink(&root, path)) {
+        let Ok(mut current) = std::fs::read_to_string(root.join(path)) else {
+            return fail_err(&format!("読めませんでした: {path}"));
+        };
+        let mut fix_count = 0usize;
+        let mut file_unfixable: Vec<(usize, &'static str, String)> = Vec::new();
+
+        if run_adr_links {
+            let (fixed, findings) = scan_document(path, &current, &adrs);
+            for finding in findings {
+                if finding.fixable() {
+                    fix_count += 1;
+                } else {
+                    file_unfixable.push((finding.line, "adr-link", finding.message()));
+                }
+            }
+            current = fixed;
+        }
+
+        if let Some(ctx) = &broken_ctx {
+            let (fixed, count, broken) = ctx.check(path, &current, adr_number(path));
+            fix_count += count;
+            for b in broken {
+                file_unfixable.push((b.line, "broken-link", b.message()));
+            }
+            current = fixed;
+        }
+
+        if repo.is_some() {
+            let (fixed, hits) = link_commits(&root, repo.as_deref(), current);
+            fix_count += hits.len();
+            current = fixed;
+        }
+
+        file_unfixable.sort_by_key(|(line, _, _)| *line);
+        for (line, kind, message) in file_unfixable {
+            if ai {
+                unfixable_entries.push(json!({
+                    "path": path,
+                    "line": line,
+                    "kind": kind,
+                    "message": message,
+                }));
+            } else {
+                eprintln!("{path}:{line}: {message}");
+            }
+            unfixable_count += 1;
+        }
+
+        if fix_count > 0 {
+            if !dry_run && std::fs::write(root.join(path), &current).is_err() {
+                return fail_err(&format!("書きかえられませんでした: {path}"));
+            }
+            if ai {
+                updated_files.push(json!({
+                    "path": path,
+                    "count": fix_count,
+                }));
+            } else if dry_run {
+                eprintln!("{path}: {fix_count}件を修正予定です");
+            } else {
+                eprintln!("{path}: {fix_count}件を修正しました");
+            }
+        }
+    }
+
+    let ok = unfixable_count == 0;
+    let code = if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    };
+    if ai {
+        return ai::respond_with(
+            "fix",
+            ok,
+            json!({
+                "dry_run": dry_run,
+                "checks": checks,
+                "updated_files": updated_files,
+                "unfixable": unfixable_entries,
+            }),
+            code,
+        );
+    }
+    code
 }
 
 /// 行を標準出力に書く。パイプの先が閉じていても失敗にしない。
