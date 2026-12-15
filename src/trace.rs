@@ -4,8 +4,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::revisions;
+use serde_json::{Value, json};
+
 use crate::status::{self, Change, Kind, Status, Target};
+use crate::{ai, revisions};
 
 /// `trace` がたどる向き（ADR 0030、0036）。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,6 +15,16 @@ pub enum Direction {
     Forward,
     Reverse,
     Both,
+}
+
+impl Direction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Reverse => "reverse",
+            Self::Both => "both",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -185,6 +197,7 @@ struct Step<'a> {
     later_siblings: &'a [bool],
     last: bool,
     already_seen: bool,
+    depth: usize,
 }
 
 struct WalkOptions {
@@ -249,6 +262,7 @@ fn walk(
             later_siblings: &frame.later_siblings,
             last,
             already_seen,
+            depth: frame.depth + 1,
         });
         let next_depth = frame.depth + 1;
         if let Some(next_path) = next
@@ -340,12 +354,145 @@ fn render(
     Ok(output)
 }
 
+fn build_tree_children(
+    current: &str,
+    depth: usize,
+    reverse: bool,
+    max_depth: Option<usize>,
+    seen: &mut HashSet<String>,
+    ancestors: &mut HashSet<String>,
+    edges_at: &impl Fn(&str) -> Result<Vec<Edge>, String>,
+) -> Result<Vec<Value>, String> {
+    let edges = edges_at(current)?;
+    if max_depth == Some(0) {
+        return Ok(Vec::new());
+    }
+    let dir_name = if reverse { "reverse" } else { "forward" };
+    let mut children = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let next = if reverse {
+            Some(edge.source.as_str())
+        } else {
+            edge.local_target()
+        };
+        if let Some(n) = next
+            && ancestors.contains(n)
+        {
+            return Err(format!("{current}: {n} への参照が循環しています"));
+        }
+        let already_seen = next.is_some_and(|n| !seen.insert(n.to_owned()));
+        let next_depth = depth + 1;
+        let sub_children = match next {
+            Some(next_path)
+                if !already_seen && max_depth.is_none_or(|limit| next_depth < limit) =>
+            {
+                ancestors.insert(next_path.to_owned());
+                let nodes = build_tree_children(
+                    next_path, next_depth, reverse, max_depth, seen, ancestors, edges_at,
+                )?;
+                ancestors.remove(next_path);
+                nodes
+            }
+            _ => Vec::new(),
+        };
+        children.push(json!({
+            "direction": dir_name,
+            "source": edge.source,
+            "target": edge.target,
+            "path": next,
+            "part": edge.part,
+            "kind": edge.kind.name(),
+            "note": edge.note,
+            "already_seen": already_seen,
+            "children": sub_children,
+        }));
+    }
+    Ok(children)
+}
+
+fn render_ai(
+    start: &str,
+    direction: Direction,
+    graph: bool,
+    passes: &[(bool, bool)],
+    max_depth: Option<usize>,
+    edges_at: impl Fn(&str, bool) -> Result<Vec<Edge>, String>,
+) -> Result<Value, String> {
+    let mut payload = json!({
+        "schema_version": 1,
+        "command": "trace",
+        "ok": true,
+        "direction": direction.name(),
+        "format": if graph { "graph" } else { "list" },
+        "depth": max_depth,
+        "root": start,
+    });
+    if graph {
+        let mut children = Vec::new();
+        for &(reverse, _) in passes {
+            let mut seen = HashSet::from([start.to_owned()]);
+            let mut ancestors = seen.clone();
+            let pass_children = build_tree_children(
+                start,
+                0,
+                reverse,
+                max_depth,
+                &mut seen,
+                &mut ancestors,
+                &|path| edges_at(path, reverse),
+            )?;
+            children.extend(pass_children);
+        }
+        payload["tree"] = json!({
+            "path": start,
+            "children": children,
+        });
+    } else {
+        let mut edges = Vec::new();
+        for &(reverse, root_has_later_siblings) in passes {
+            let dir_name = if reverse { "reverse" } else { "forward" };
+            walk(
+                start,
+                WalkOptions {
+                    reverse,
+                    max_depth,
+                    root_has_later_siblings,
+                },
+                |path| edges_at(path, reverse),
+                |step| {
+                    edges.push(json!({
+                        "direction": dir_name,
+                        "depth": step.depth,
+                        "source": step.edge.source,
+                        "target": step.edge.target,
+                        "part": step.edge.part,
+                        "kind": step.edge.kind.name(),
+                        "note": step.edge.note,
+                    }));
+                },
+            )?;
+        }
+        payload["edges"] = Value::Array(edges);
+    }
+    Ok(payload)
+}
+
 fn context_row(output: &mut String, fields: [&str; 7]) {
     output.push_str(&fields.map(escape).join("\t"));
     output.push('\n');
 }
 
-fn context(root: &Path, start: &str, adrs: &[String]) -> Result<String, String> {
+struct ContextData<'a> {
+    index: Index<'a>,
+    paths: BTreeSet<String>,
+    changes: BTreeSet<(String, usize)>,
+}
+
+fn collect_context<'a>(
+    root: &Path,
+    start: &str,
+    adrs: &'a [String],
+) -> Result<ContextData<'a>, String> {
     let index = index(root, adrs)?;
     let mut changes = BTreeSet::new();
     let mut record = |step: Step<'_>| {
@@ -364,25 +511,43 @@ fn context(root: &Path, start: &str, adrs: &[String]) -> Result<String, String> 
         &mut record,
     )?;
     let paths: BTreeSet<_> = forward.into_iter().chain(reverse).collect();
-
-    let mut output = String::new();
-    context_row(
-        &mut output,
-        ["root", start, index.documents[start].state, "", "", "", ""],
-    );
     for path in &paths {
-        let document = &index.documents[path.as_str()];
-        if path != start {
-            context_row(&mut output, ["adr", path, document.state, "", "", "", ""]);
-        }
-        for edge in &document.edges {
+        for edge in &index.documents[path.as_str()].edges {
             if edge.local_target().is_none() {
                 changes.insert((edge.source.clone(), edge.index));
             }
         }
     }
-    for (source, position) in changes {
-        let edge = &index.documents[source.as_str()].edges[position];
+    Ok(ContextData {
+        index,
+        paths,
+        changes,
+    })
+}
+
+fn context(root: &Path, start: &str, adrs: &[String]) -> Result<String, String> {
+    let data = collect_context(root, start, adrs)?;
+    let mut output = String::new();
+    context_row(
+        &mut output,
+        [
+            "root",
+            start,
+            data.index.documents[start].state,
+            "",
+            "",
+            "",
+            "",
+        ],
+    );
+    for path in &data.paths {
+        if path != start {
+            let document = &data.index.documents[path.as_str()];
+            context_row(&mut output, ["adr", path, document.state, "", "", "", ""]);
+        }
+    }
+    for (source, position) in data.changes {
+        let edge = &data.index.documents[source.as_str()].edges[position];
         context_row(
             &mut output,
             [
@@ -399,18 +564,70 @@ fn context(root: &Path, start: &str, adrs: &[String]) -> Result<String, String> 
     Ok(output)
 }
 
+fn context_ai(root: &Path, start: &str, adrs: &[String]) -> Result<Value, String> {
+    let data = collect_context(root, start, adrs)?;
+    let adrs_json: Vec<Value> = data
+        .paths
+        .iter()
+        .filter(|path| path.as_str() != start)
+        .map(|path| {
+            json!({
+                "path": path,
+                "status": data.index.documents[path.as_str()].state,
+            })
+        })
+        .collect();
+    let edges_json: Vec<Value> = data
+        .changes
+        .iter()
+        .map(|(source, position)| {
+            let edge = &data.index.documents[source.as_str()].edges[*position];
+            json!({
+                "source": source,
+                "target": edge.target,
+                "part": edge.part,
+                "kind": edge.kind.name(),
+                "note": edge.note,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "schema_version": 1,
+        "command": "context",
+        "ok": true,
+        "root": {
+            "path": start,
+            "status": data.index.documents[start].state,
+        },
+        "adrs": adrs_json,
+        "edges": edges_json,
+    }))
+}
+
+enum Rendered {
+    Text(String),
+    Json(Value),
+}
+
 fn run_from_adr(
     command: &str,
     path: &str,
-    render: impl FnOnce(&Path, &str, &[String]) -> Result<String, String>,
+    ai: bool,
+    produce: impl FnOnce(&Path, &str, &[String]) -> Result<Rendered, String>,
 ) -> ExitCode {
+    let fail = |message: String| -> ExitCode {
+        if ai {
+            ai::error(command, &message)
+        } else {
+            eprintln!("{command}: {message}");
+            ExitCode::FAILURE
+        }
+    };
     let Some((root, adrs)) = crate::adr_files() else {
-        eprintln!("{command}: ADRを列挙できませんでした");
-        return ExitCode::FAILURE;
+        return fail("ADRを列挙できませんでした".to_owned());
     };
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        eprintln!("{command}: {path}: シンボリックリンクをたどれません");
-        return ExitCode::FAILURE;
+        return fail(format!("{path}: シンボリックリンクをたどれません"));
     }
     let absolute = Path::new(path).canonicalize();
     let relative = absolute
@@ -418,32 +635,45 @@ fn run_from_adr(
         .ok()
         .and_then(|path| path.strip_prefix(&root).ok());
     let Some(relative) = relative.and_then(|path| path.to_str()) else {
-        eprintln!("{command}: {path}: ADRのパスを解決できませんでした");
-        return ExitCode::FAILURE;
+        return fail(format!("{path}: ADRのパスを解決できませんでした"));
     };
     if !adrs.iter().any(|adr| adr == relative) {
-        eprintln!("{command}: {path}: ADRの一覧にありません");
-        return ExitCode::FAILURE;
+        return fail(format!("{path}: ADRの一覧にありません"));
     }
-    match render(&root, relative, &adrs) {
-        Ok(output) => {
+    match produce(&root, relative, &adrs) {
+        Ok(Rendered::Text(output)) => {
             print!("{output}");
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            eprintln!("{command}: {error}");
-            ExitCode::FAILURE
-        }
+        Ok(Rendered::Json(value)) => ai::respond(value, ExitCode::SUCCESS),
+        Err(error) => fail(error),
     }
 }
 
 /// 作業ツリーにあるADRの修正関係を表示する。
-pub fn run(path: &str, graph: bool, direction: Direction, max_depth: Option<usize>) -> ExitCode {
-    run_from_adr("trace", path, |root, start, adrs| {
+pub fn run(
+    path: &str,
+    graph: bool,
+    direction: Direction,
+    max_depth: Option<usize>,
+    ai: bool,
+) -> ExitCode {
+    run_from_adr("trace", path, ai, |root, start, adrs| {
         if direction == Direction::Forward {
-            return render(start, graph, &[(false, false)], max_depth, |path, _| {
-                read_document(root, path, adrs).map(|document| document.edges)
-            });
+            let edges_at = |p: &str, _: bool| read_document(root, p, adrs).map(|doc| doc.edges);
+            return if ai {
+                render_ai(
+                    start,
+                    direction,
+                    graph,
+                    &[(false, false)],
+                    max_depth,
+                    edges_at,
+                )
+                .map(Rendered::Json)
+            } else {
+                render(start, graph, &[(false, false)], max_depth, edges_at).map(Rendered::Text)
+            };
         }
         let index = index(root, adrs)?;
         let passes: Vec<(bool, bool)> = if direction == Direction::Both {
@@ -452,13 +682,22 @@ pub fn run(path: &str, graph: bool, direction: Direction, max_depth: Option<usiz
         } else {
             vec![(true, false)]
         };
-        render(start, graph, &passes, max_depth, |path, reverse| {
-            Ok(index.edges_at(path, reverse))
-        })
+        let edges_at = |p: &str, reverse: bool| Ok(index.edges_at(p, reverse));
+        if ai {
+            render_ai(start, direction, graph, &passes, max_depth, edges_at).map(Rendered::Json)
+        } else {
+            render(start, graph, &passes, max_depth, edges_at).map(Rendered::Text)
+        }
     })
 }
 
-/// 起点と前後の修正関係を7列のTSVで表示する。
-pub fn run_context(path: &str) -> ExitCode {
-    run_from_adr("context", path, context)
+/// 起点と前後の修正関係を7列のTSV（または `--ai` で JSON）で表示する。
+pub fn run_context(path: &str, ai: bool) -> ExitCode {
+    run_from_adr("context", path, ai, |root, start, adrs| {
+        if ai {
+            context_ai(root, start, adrs).map(Rendered::Json)
+        } else {
+            context(root, start, adrs).map(Rendered::Text)
+        }
+    })
 }

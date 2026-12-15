@@ -15,6 +15,7 @@
 //! - `adr-guard check-status`: ADRのステータスの行（`ステータス:` か `Status:`）がちょうど1つあるか検査する（ADR 0012）。
 //! - `adr-guard --version`、`adr-guard --help`: バージョンとヘルプを表示する（ADR 0003、0009）。
 
+mod ai;
 mod commits;
 mod lifecycle;
 mod links;
@@ -31,7 +32,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// 意図したADRの書きかえを許可するトレーラーのキー（CI）と環境変数（pre-commit）（ADR 0008）。
 const ALLOW_TRAILER: &str = "ADR-Guard-Allow";
@@ -42,7 +43,7 @@ const LINKS_ADVICE: &str = "adr-guard links --fix で修正できます。コミ
 /// `links --commits` の最後の案内（ADR 0017）。
 const COMMITS_ADVICE: &str =
     "コミットハッシュは --commits を付けて修正します（adr-guard links --fix --commits）。";
-const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]] [--commits]|check-status|check-numbers|renumber [--dry-run]|--version|--help>";
+const USAGE: &str = "usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|--help [--human|--ai]>";
 const HELP: &str = "\
 コミット済みのADR（Architecture Decision Record）を変更できないようにするツール。
 ステータスの行の変更（--allow-status）と、リンクだけの変更（--allow-links）は、オプションで許可できる。
@@ -214,9 +215,10 @@ ADRとステータス:
     --dry-run  ファイルを変えず、振りなおしの一覧だけを表示する。
     終了コード: 0 成功（重複なしでも0）、1 書きかえの失敗など
 
-  adr-guard --version, -V   「adr-guard <バージョン>」を表示する
-  adr-guard --help, -h      このヘルプを表示する
+  adr-guard --version, -V [--ai]     「adr-guard <バージョン>」を表示する
+  adr-guard --help, -h [--human|--ai]  このヘルプを表示する。--human が既定、--ai は JSON で返す
 
+  全サブコマンドに --ai を付けると、終了コードにかかわらず標準出力に1行の JSON を返し、標準エラーを空にする。
   オプションは、サブコマンドの後ろならどの位置に置いてもよい。
 
 意図してADRや記録を書きかえる場合:
@@ -332,6 +334,11 @@ enum Subcommand<'a> {
     Help,
 }
 
+struct Parsed<'a> {
+    command: Subcommand<'a>,
+    ai: bool,
+}
+
 /// 一覧の出力の形（ADR 0007、0035）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
@@ -343,17 +350,28 @@ pub enum Output {
     Paths,
 }
 
+impl Output {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Status => "status",
+            Self::Paths => "paths",
+        }
+    }
+}
+
 fn option_value(next: Option<&str>) -> Option<&str> {
     next.filter(|value| !value.starts_with("--"))
 }
 
-/// `trace` の引数（ADR 0023、0030、0036）。
-fn parse_trace_args<'a>(args: &'a [String]) -> Option<Subcommand<'a>> {
+/// `trace` の引数（ADR 0023、0030、0036、0037）。
+fn parse_trace_args<'a>(args: &'a [String]) -> Option<Parsed<'a>> {
     let mut reverse = false;
     let mut both = false;
     let mut list = false;
     let mut graph = false;
     let mut depth = None;
+    let mut ai = false;
     let mut path = None;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
@@ -365,6 +383,7 @@ fn parse_trace_args<'a>(args: &'a [String]) -> Option<Subcommand<'a>> {
             "--depth" if depth.is_none() => {
                 depth = Some(option_value(args.next())?.parse::<usize>().ok()?);
             }
+            "--ai" if !ai => ai = true,
             arg if arg.starts_with("--") => return None,
             arg if path.is_none() => path = Some(arg),
             _ => return None,
@@ -378,23 +397,27 @@ fn parse_trace_args<'a>(args: &'a [String]) -> Option<Subcommand<'a>> {
         (_, true) => trace::Direction::Both,
         _ => trace::Direction::Forward,
     };
-    Some(Subcommand::Trace {
-        path: path?,
-        graph,
-        direction,
-        depth,
+    Some(Parsed {
+        command: Subcommand::Trace {
+            path: path?,
+            graph,
+            direction,
+            depth,
+        },
+        ai,
     })
 }
 
 /// `list`、`proposed`、`unimplemented` の引数。値を取るオプションは、値が `--` で始まれば値が無いとみなす
-/// （ADR 0029、0033）。
-fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcommand<'a>> {
+/// （ADR 0029、0033、0037）。
+fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Parsed<'a>> {
     let mut status = false;
     let mut paths = false;
     let mut recursive = false;
     let mut scope = None;
     let mut dir = None;
     let mut depth = None;
+    let mut ai = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
@@ -408,6 +431,7 @@ fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcomman
             "--depth" if depth.is_none() => {
                 depth = Some(option_value(args.next())?.parse::<usize>().ok()?);
             }
+            "--ai" if !ai => ai = true,
             _ => return None,
         }
     }
@@ -423,19 +447,20 @@ fn parse_listing_args<'a>(command: &str, args: &'a [String]) -> Option<Subcomman
         return None;
     }
     let recursive = recursive.then_some(recursive::Options { dir, depth });
-    match command {
-        "list" => Some(Subcommand::List { output, recursive }),
-        "proposed" => Some(Subcommand::Proposed { output, recursive }),
-        _ => Some(Subcommand::Unimplemented {
+    let command = match command {
+        "list" => Subcommand::List { output, recursive },
+        "proposed" => Subcommand::Proposed { output, recursive },
+        _ => Subcommand::Unimplemented {
             output,
             scope,
             recursive,
-        }),
-    }
+        },
+    };
+    Some(Parsed { command, ai })
 }
 
 /// 引数を解釈する。誤りがあればNone。オプション（`--` で始まるもの）はサブコマンドの後ろのどこにあってもよい。
-fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
+fn parse_args(args: &[String]) -> Option<Parsed<'_>> {
     let (command, rest) = args.split_first()?;
     if command == "trace" {
         return parse_trace_args(rest);
@@ -448,10 +473,17 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         .map(String::as_str)
         .partition(|arg| arg.starts_with("--"));
     let accepted: &[&str] = match command.as_str() {
-        "pre-commit" | "check-range" => &["--allow-status", "--allow-links", "--allow-renumber"],
-        "renumber" => &["--dry-run"],
-        "claude-hook" | "codex-hook" => &["--allow-status"],
-        "links" => &["--fix", "--include-committed", "--commits"],
+        "pre-commit" | "check-range" => &[
+            "--allow-status",
+            "--allow-links",
+            "--allow-renumber",
+            "--ai",
+        ],
+        "renumber" => &["--dry-run", "--ai"],
+        "claude-hook" | "codex-hook" => &["--allow-status", "--ai"],
+        "links" => &["--fix", "--include-committed", "--commits", "--ai"],
+        "--help" | "-h" => &["--human", "--ai"],
+        "context" | "check-status" | "check-numbers" | "--version" | "-V" => &["--ai"],
         _ => &[],
     };
     let unique: HashSet<&str> = options.iter().copied().collect();
@@ -464,7 +496,7 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
         links: has("--allow-links"),
         renumber: has("--allow-renumber"),
     };
-    match (command.as_str(), positional.as_slice()) {
+    let subcommand = match (command.as_str(), positional.as_slice()) {
         ("context", [path]) => Some(Subcommand::Context { path }),
         ("pre-commit", []) => Some(Subcommand::PreCommit { allow }),
         ("claude-hook", []) => Some(Subcommand::ClaudeHook { allow }),
@@ -481,57 +513,79 @@ fn parse_args(args: &[String]) -> Option<Subcommand<'_>> {
             dry_run: has("--dry-run"),
         }),
         ("--version" | "-V", []) => Some(Subcommand::Version),
-        ("--help" | "-h", []) => Some(Subcommand::Help),
+        ("--help" | "-h", []) if !(has("--human") && has("--ai")) => Some(Subcommand::Help),
         _ => None,
-    }
+    }?;
+    Some(Parsed {
+        command: subcommand,
+        ai: has("--ai"),
+    })
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args) {
-        Some(Subcommand::Trace {
-            path,
-            graph,
-            direction,
-            depth,
-        }) => trace::run(path, graph, direction, depth),
-        Some(Subcommand::Context { path }) => trace::run_context(path),
-        Some(Subcommand::PreCommit { allow }) => pre_commit(allow),
-        Some(Subcommand::ClaudeHook { allow }) => claude_hook(allow),
-        Some(Subcommand::CodexHook { allow }) => codex_hook(allow),
-        Some(Subcommand::CheckRange { base, head, allow }) => check_range(base, head, allow),
-        Some(Subcommand::List { output, recursive }) => match recursive {
-            Some(options) => recursive::run("list", output, &options, is_any),
-            None => list(output),
+        Some(Parsed { command, ai }) => match command {
+            Subcommand::Trace {
+                path,
+                graph,
+                direction,
+                depth,
+            } => trace::run(path, graph, direction, depth, ai),
+            Subcommand::Context { path } => trace::run_context(path, ai),
+            Subcommand::PreCommit { allow } => pre_commit(allow, ai),
+            Subcommand::ClaudeHook { allow } => claude_hook(allow, ai),
+            Subcommand::CodexHook { allow } => codex_hook(allow, ai),
+            Subcommand::CheckRange { base, head, allow } => check_range(base, head, allow, ai),
+            Subcommand::List { output, recursive } => match recursive {
+                Some(options) => recursive::run("list", output, &options, ai, is_any),
+                None => list(output, ai),
+            },
+            Subcommand::Proposed { output, recursive } => match recursive {
+                Some(options) => recursive::run("proposed", output, &options, ai, is_proposed),
+                None => proposed(output, ai),
+            },
+            Subcommand::Unimplemented {
+                output,
+                scope,
+                recursive,
+            } => match recursive {
+                Some(options) => {
+                    recursive::run("unimplemented", output, &options, ai, is_unimplemented)
+                }
+                None => unimplemented(output, scope, ai),
+            },
+            Subcommand::Links {
+                fix,
+                include_committed,
+                commits,
+            } => links(fix, include_committed, commits, ai),
+            Subcommand::CheckStatus => check_status(ai),
+            Subcommand::CheckNumbers => check_numbers(ai),
+            Subcommand::Renumber { dry_run } => renumber(dry_run, ai),
+            Subcommand::Version => {
+                if ai {
+                    ai::ok(
+                        "version",
+                        json!({
+                            "name": "adr-guard",
+                            "version": env!("CARGO_PKG_VERSION"),
+                        }),
+                    )
+                } else {
+                    println!("{}", version());
+                    ExitCode::SUCCESS
+                }
+            }
+            Subcommand::Help => {
+                if ai {
+                    ai::respond(ai::help_json(env!("CARGO_PKG_VERSION")), ExitCode::SUCCESS)
+                } else {
+                    println!("{}\n{HELP}", version());
+                    ExitCode::SUCCESS
+                }
+            }
         },
-        Some(Subcommand::Proposed { output, recursive }) => match recursive {
-            Some(options) => recursive::run("proposed", output, &options, is_proposed),
-            None => proposed(output),
-        },
-        Some(Subcommand::Unimplemented {
-            output,
-            scope,
-            recursive,
-        }) => match recursive {
-            Some(options) => recursive::run("unimplemented", output, &options, is_unimplemented),
-            None => unimplemented(output, scope),
-        },
-        Some(Subcommand::Links {
-            fix,
-            include_committed,
-            commits,
-        }) => links(fix, include_committed, commits),
-        Some(Subcommand::CheckStatus) => check_status(),
-        Some(Subcommand::CheckNumbers) => check_numbers(),
-        Some(Subcommand::Renumber { dry_run }) => renumber(dry_run),
-        Some(Subcommand::Version) => {
-            println!("{}", version());
-            ExitCode::SUCCESS
-        }
-        Some(Subcommand::Help) => {
-            println!("{}\n{HELP}", version());
-            ExitCode::SUCCESS
-        }
         None => {
             eprintln!("{USAGE}");
             ExitCode::from(64)
@@ -605,13 +659,37 @@ struct Violation {
     message: String,
 }
 
-/// 違反の一覧の後に表示する案内。記録の違反があれば、記録の案内も加える。
-fn advice(violations: &[Violation]) -> String {
-    if violations.iter().any(|violation| violation.record) {
-        format!("{ADVICE}\n{RECORD_ADVICE}")
-    } else {
-        ADVICE.to_owned()
+impl Violation {
+    fn to_json(&self) -> Value {
+        json!({
+            "record": self.record,
+            "message": self.message,
+        })
     }
+}
+
+/// 違反の一覧の後に表示する案内。記録の違反があれば、記録の案内も加える。
+fn advice_lines(violations: &[Violation]) -> Vec<&'static str> {
+    if violations.iter().any(|violation| violation.record) {
+        vec![ADVICE, RECORD_ADVICE]
+    } else {
+        vec![ADVICE]
+    }
+}
+
+fn advice(violations: &[Violation]) -> String {
+    advice_lines(violations).join("\n")
+}
+
+/// hook 用の案内（対象に ADR が含まれるときだけ ADR の案内を、記録が含まれるときだけ記録の案内を返す）。
+fn hook_advice_lines(violations: &[Violation]) -> Vec<&'static str> {
+    [
+        violations.iter().any(|v| !v.record).then_some(ADVICE),
+        violations.iter().any(|v| v.record).then_some(RECORD_ADVICE),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// コミット済みのADRを許可されない形で変更したときのメッセージ。
@@ -776,40 +854,78 @@ fn renumber_pairs(
         .collect()
 }
 
-fn pre_commit(allow: Allow) -> ExitCode {
+fn pre_commit(allow: Allow, ai: bool) -> ExitCode {
+    let fail_err = |message: &str| -> ExitCode {
+        if ai {
+            ai::error("pre-commit", message)
+        } else {
+            eprintln!("pre-commit: {message}");
+            ExitCode::FAILURE
+        }
+    };
     let cwd = Path::new(".");
     let Some(diff) = git(
         &["diff", "--cached", "--name-status", "--no-renames", "-z"],
         cwd,
     ) else {
-        eprintln!("pre-commit: ステージされた変更を取得できませんでした");
-        return ExitCode::FAILURE;
+        return fail_err("ステージされた変更を取得できませんでした");
     };
     let adr_violations = violations(&diff, "HEAD", "", allow, cwd);
     let status_findings = lifecycle::check(&diff, "HEAD", "", allow, cwd);
     let Some(link_findings) = unlinked_in_index() else {
-        eprintln!("pre-commit: ステージされた文書を取得できませんでした");
-        return ExitCode::FAILURE;
+        return fail_err("ステージされた文書を取得できませんでした");
     };
 
     let allowed = std::env::var(ALLOW_ENV)
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    let adr_failed = match (&allowed, adr_violations.is_empty()) {
-        (_, true) => false,
-        (Some(reason), false) => {
-            eprintln!("pre-commit: {ALLOW_ENV} により許可しました: {reason}");
-            false
+    let allowed_by_env = (!adr_violations.is_empty())
+        .then_some(allowed.clone())
+        .flatten();
+    let adr_failed = !adr_violations.is_empty() && allowed_by_env.is_none();
+    let failed = adr_failed || !link_findings.is_empty() || !status_findings.is_empty();
+
+    if ai {
+        let mut advice_list: Vec<&str> = if adr_failed {
+            advice_lines(&adr_violations)
+        } else {
+            Vec::new()
+        };
+        if !link_findings.is_empty() {
+            advice_list.push(LINKS_ADVICE);
         }
-        (None, false) => {
-            for violation in &adr_violations {
-                eprintln!("pre-commit: {}", violation.message);
-            }
-            eprintln!("{}", advice(&adr_violations));
-            true
+        let adr_json: Vec<Value> = if adr_failed {
+            adr_violations.iter().map(Violation::to_json).collect()
+        } else {
+            Vec::new()
+        };
+        return ai::respond_with(
+            "pre-commit",
+            !failed,
+            json!({
+                "allowed_by_env": allowed_by_env,
+                "adr_violations": adr_json,
+                "link_findings": link_findings,
+                "status_findings": status_findings,
+                "advice": advice_list,
+            }),
+            if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            },
+        );
+    }
+
+    if let Some(reason) = allowed_by_env {
+        eprintln!("pre-commit: {ALLOW_ENV} により許可しました: {reason}");
+    } else if adr_failed {
+        for violation in &adr_violations {
+            eprintln!("pre-commit: {}", violation.message);
         }
-    };
+        eprintln!("{}", advice(&adr_violations));
+    }
     for finding in &link_findings {
         eprintln!("pre-commit: {finding}");
     }
@@ -819,10 +935,11 @@ fn pre_commit(allow: Allow) -> ExitCode {
     for finding in &status_findings {
         eprintln!("pre-commit: {finding}");
     }
-    if adr_failed || !link_findings.is_empty() || !status_findings.is_empty() {
-        return ExitCode::FAILURE;
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
-    ExitCode::SUCCESS
 }
 
 /// ステージされた追加・変更の .md のファイルの、ルートからの相対パスとインデックスの内容。
@@ -907,7 +1024,7 @@ fn allow_reason(commit: &str, cwd: &Path) -> Option<String> {
 
 /// `<base>..<head>` のマージ以外の各コミットを、親コミットとの差分で検査する。
 /// `<base>` がコミットとして存在しなければ（ブランチの新規作成など）、ルートコミットから検査する。
-fn check_range(base: &str, head: &str, allow: Allow) -> ExitCode {
+fn check_range(base: &str, head: &str, allow: Allow, ai: bool) -> ExitCode {
     let cwd = Path::new(".");
     let base_exists = git(
         &["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")],
@@ -920,13 +1037,21 @@ fn check_range(base: &str, head: &str, allow: Allow) -> ExitCode {
         head.to_owned()
     };
     let Some(commits) = git(&["rev-list", "--no-merges", "--reverse", &range], cwd) else {
-        eprintln!("check-range: コミットの範囲を取得できませんでした: {range}");
-        return ExitCode::FAILURE;
+        let msg = format!("コミットの範囲を取得できませんでした: {range}");
+        return if ai {
+            ai::error("check-range", &msg)
+        } else {
+            eprintln!("check-range: {msg}");
+            ExitCode::FAILURE
+        };
     };
 
+    let mut checked_commits = 0usize;
+    let mut commit_entries: Vec<Value> = Vec::new();
     let mut failures: Vec<Violation> = Vec::new();
     let mut failed = false;
     for commit in String::from_utf8_lossy(&commits).lines() {
+        checked_commits += 1;
         let parent = format!("{commit}^");
         let Some(diff) = git(
             &[
@@ -941,36 +1066,91 @@ fn check_range(base: &str, head: &str, allow: Allow) -> ExitCode {
             ],
             cwd,
         ) else {
-            eprintln!("check-range: {commit}: 差分を取得できませんでした");
+            if ai {
+                commit_entries.push(json!({
+                    "commit": commit,
+                    "allowed_by_trailer": null,
+                    "status_findings": [],
+                    "violations": [],
+                    "error": "差分を取得できませんでした",
+                }));
+            } else {
+                eprintln!("check-range: {commit}: 差分を取得できませんでした");
+            }
             failed = true;
             continue;
         };
         let short = &commit[..commit.len().min(12)];
-        for message in lifecycle::check(&diff, &parent, commit, allow, cwd) {
-            eprintln!("check-range: {short}: {message}");
+        let status_findings = lifecycle::check(&diff, &parent, commit, allow, cwd);
+        if !status_findings.is_empty() {
+            if !ai {
+                for message in &status_findings {
+                    eprintln!("check-range: {short}: {message}");
+                }
+            }
             failed = true;
         }
         let violations = violations(&diff, &parent, commit, allow, cwd);
-        if violations.is_empty() {
-            continue;
-        }
-        if let Some(reason) = allow_reason(commit, cwd) {
-            eprintln!("check-range: {short}: {ALLOW_TRAILER} により許可しました: {reason}");
-            continue;
-        }
-        for violation in violations {
-            eprintln!("check-range: {short}: {}", violation.message);
-            failures.push(violation);
+        let (allowed_by_trailer, commit_violations) = if violations.is_empty() {
+            (None, Vec::new())
+        } else if let Some(reason) = allow_reason(commit, cwd) {
+            if !ai {
+                eprintln!("check-range: {short}: {ALLOW_TRAILER} により許可しました: {reason}");
+            }
+            (Some(reason), Vec::new())
+        } else {
+            if !ai {
+                for violation in &violations {
+                    eprintln!("check-range: {short}: {}", violation.message);
+                }
+            }
+            let json_list: Vec<Value> = violations.iter().map(Violation::to_json).collect();
+            failures.extend(violations);
+            (None, json_list)
+        };
+        if ai
+            && (allowed_by_trailer.is_some()
+                || !status_findings.is_empty()
+                || !commit_violations.is_empty())
+        {
+            commit_entries.push(json!({
+                "commit": commit,
+                "allowed_by_trailer": allowed_by_trailer,
+                "status_findings": status_findings,
+                "violations": commit_violations,
+                "error": null,
+            }));
         }
     }
 
-    if failed || !failures.is_empty() {
-        if !failures.is_empty() {
-            eprintln!("{}", advice(&failures));
-        }
-        return ExitCode::FAILURE;
+    let ok = !(failed || !failures.is_empty());
+    let code = if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    };
+    if ai {
+        let advice_list = if failures.is_empty() {
+            Vec::new()
+        } else {
+            advice_lines(&failures)
+        };
+        return ai::respond_with(
+            "check-range",
+            ok,
+            json!({
+                "range": range,
+                "checked_commits": checked_commits,
+                "commits": commit_entries,
+                "advice": advice_list,
+            }),
+            code,
+        );
     }
-    ExitCode::SUCCESS
+    if !failures.is_empty() {
+        eprintln!("{}", advice(&failures));
+    }
+    code
 }
 
 /// 作業ツリーにあるファイルの、リポジトリのルートとルートからの相対パスの昇順の一覧。
@@ -1031,16 +1211,22 @@ fn scan_document(path: &str, content: &str, adrs: &[String]) -> (String, Vec<lin
     links::check(path, content, adrs, adr_number(path))
 }
 
-/// `adr-guard links [--fix [--include-committed]] [--commits]`（ADR 0009、0017）。
-fn links(fix: bool, include_committed: bool, commits: bool) -> ExitCode {
+/// `adr-guard links [--fix [--include-committed]] [--commits]`（ADR 0009、0017、0037）。
+fn links(fix: bool, include_committed: bool, commits: bool, ai: bool) -> ExitCode {
+    let fail_err = |message: &str| -> ExitCode {
+        if ai {
+            ai::error("links", message)
+        } else {
+            eprintln!("links: {message}");
+            ExitCode::FAILURE
+        }
+    };
     let Some((root, files)) = work_tree_files() else {
-        eprintln!("links: 文書を列挙できませんでした");
-        return ExitCode::FAILURE;
+        return fail_err("文書を列挙できませんでした");
     };
     let repo = if commits {
         let Some(repo) = commits::origin_repo(&root) else {
-            eprintln!("links: origin が GitHub のリポジトリではありません");
-            return ExitCode::FAILURE;
+            return fail_err("origin が GitHub のリポジトリではありません");
         };
         Some(repo)
     } else {
@@ -1055,7 +1241,9 @@ fn links(fix: bool, include_committed: bool, commits: bool) -> ExitCode {
         })
         .unwrap_or_default();
 
-    let mut remaining = 0;
+    let mut remaining = 0usize;
+    let mut fixed_files: Vec<Value> = Vec::new();
+    let mut finding_entries: Vec<Value> = Vec::new();
     // シンボリックリンクは実体のパスで検査する（ADR 0020）
     for path in files
         .iter()
@@ -1085,7 +1273,17 @@ fn links(fix: bool, include_committed: bool, commits: bool) -> ExitCode {
             findings.iter().partition(|finding| finding.fixable());
         // 直せない誤り（ADR 0019）は、--fix でも報告する
         for finding in &unfixable {
-            eprintln!("{path}:{}: {}", finding.line, finding.message());
+            if ai {
+                finding_entries.push(json!({
+                    "path": path,
+                    "line": finding.line,
+                    "message": finding.message(),
+                    "fixable": false,
+                    "protected": protected,
+                }));
+            } else {
+                eprintln!("{path}:{}: {}", finding.line, finding.message());
+            }
         }
         remaining += unfixable.len();
         let mut fixable: Vec<(usize, String)> = fixable
@@ -1099,14 +1297,21 @@ fn links(fix: bool, include_committed: bool, commits: bool) -> ExitCode {
         }
         if fix && (!protected || include_committed) {
             if std::fs::write(root.join(path), fixed).is_err() {
-                eprintln!("links: 書きかえられませんでした: {path}");
-                return ExitCode::FAILURE;
+                return fail_err(&format!("書きかえられませんでした: {path}"));
             }
-            eprintln!("{path}: {}件の参照をリンクにしました", fixable.len());
-            if protected && record {
-                eprintln!(
-                    "{path}: コミット済みの記録です。コミットには {ALLOW_TRAILER} のトレーラーが要ります"
-                );
+            if ai {
+                fixed_files.push(json!({
+                    "path": path,
+                    "count": fixable.len(),
+                    "committed_record": protected && record,
+                }));
+            } else {
+                eprintln!("{path}: {}件の参照をリンクにしました", fixable.len());
+                if protected && record {
+                    eprintln!(
+                        "{path}: コミット済みの記録です。コミットには {ALLOW_TRAILER} のトレーラーが要ります"
+                    );
+                }
             }
             continue;
         }
@@ -1116,9 +1321,46 @@ fn links(fix: bool, include_committed: bool, commits: bool) -> ExitCode {
             (true, true) => "（コミット済みの記録。--include-committed で修正できます）",
         };
         for (line, message) in &fixable {
-            eprintln!("{path}:{line}: {message}{note}");
+            if ai {
+                finding_entries.push(json!({
+                    "path": path,
+                    "line": line,
+                    "message": message,
+                    "fixable": true,
+                    "protected": protected,
+                }));
+            } else {
+                eprintln!("{path}:{line}: {message}{note}");
+            }
         }
         remaining += fixable.len();
+    }
+    if ai {
+        let ok = remaining == 0;
+        let mut advice_list: Vec<&str> = Vec::new();
+        if !ok {
+            advice_list.push(LINKS_ADVICE);
+            if commits {
+                advice_list.push(COMMITS_ADVICE);
+            }
+        }
+        return ai::respond_with(
+            "links",
+            ok,
+            json!({
+                "fix": fix,
+                "include_committed": include_committed,
+                "commits": commits,
+                "fixed_files": fixed_files,
+                "findings": finding_entries,
+                "advice": advice_list,
+            }),
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            },
+        );
     }
     if remaining > 0 {
         eprintln!("{LINKS_ADVICE}");
@@ -1169,16 +1411,24 @@ fn scoped_directory(root: &Path, scope: &str) -> Result<PathBuf, String> {
 
 /// `include` を満たすステータスのADRを出力する。`--status` なら `<ステータス><タブ><パス>`、
 /// `--paths` なら現在のディレクトリからの相対パス、そうでなければリポジトリの根からのパスだけを出力する
-/// （ADR 0035）。ステータスの行が無いか2つ以上あれば、ステータスを空にする（ADR 0007、0012）。
+/// （ADR 0035、0037）。ステータスの行が無いか2つ以上あれば、ステータスを空（JSON では `null`）にする（ADR 0007、0012）。
 fn print_adrs(
     command: &str,
     output: Output,
     scope: Option<&str>,
+    ai: bool,
     include: impl Fn(Option<&status::StatusLine>) -> bool,
 ) -> ExitCode {
+    let fail_err = |message: String| -> ExitCode {
+        if ai {
+            ai::error(command, &message)
+        } else {
+            eprintln!("{command}: {message}");
+            ExitCode::FAILURE
+        }
+    };
     let Some((root, paths)) = adr_files() else {
-        eprintln!("{command}: ADRを列挙できませんでした");
-        return ExitCode::FAILURE;
+        return fail_err("ADRを列挙できませんでした".to_owned());
     };
     let base = match output {
         Output::Paths => match (std::env::current_dir(), root.canonicalize()) {
@@ -1188,38 +1438,55 @@ fn print_adrs(
         _ => None,
     };
     if output == Output::Paths && base.is_none() {
-        eprintln!("{command}: 現在のディレクトリを解決できませんでした");
-        return ExitCode::FAILURE;
+        return fail_err("現在のディレクトリを解決できませんでした".to_owned());
     }
     let directory = match scope.map(|path| scoped_directory(&root, path)).transpose() {
         Ok(directory) => directory,
         Err(error) => {
-            eprintln!("{command}: {}: {error}", scope.unwrap_or_default());
-            return ExitCode::FAILURE;
+            return fail_err(format!("{}: {error}", scope.unwrap_or_default()));
         }
     };
-    print_lines(
-        paths
-            .into_iter()
-            .filter(|path| {
-                directory
-                    .as_ref()
-                    .is_none_or(|directory| Path::new(path).starts_with(directory))
+    let selected = paths
+        .into_iter()
+        .filter(|path| {
+            directory
+                .as_ref()
+                .is_none_or(|directory| Path::new(path).starts_with(directory))
+        })
+        .filter_map(|path| {
+            let content = std::fs::read(root.join(&path))
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            let line = status::status(&content);
+            include(line.as_ref()).then(|| {
+                let raw = line.map(|l| l.raw.to_owned());
+                (path, raw)
             })
-            .filter_map(|path| {
-                let content = std::fs::read(root.join(&path))
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                    .unwrap_or_default();
-                let line = status::status(&content);
-                include(line.as_ref()).then(|| match (&base, output) {
-                    (Some((cwd, root)), _) => relpath::relative_path(cwd, &root.join(&path)),
-                    (None, Output::Status) => {
-                        format!("{}\t{path}", line.as_ref().map_or("", |line| line.raw))
-                    }
-                    (None, _) => path,
-                })
+        });
+    if ai {
+        let items: Vec<Value> = selected
+            .map(|(path, raw)| match (&base, output) {
+                (Some((cwd, root)), _) => {
+                    json!({ "path": relpath::relative_path(cwd, &root.join(&path)) })
+                }
+                (None, Output::Status) => json!({ "path": path, "status": raw }),
+                (None, _) => json!({ "path": path }),
+            })
+            .collect();
+        return ai::ok(
+            command,
+            json!({
+                "recursive": false,
+                "mode": output.name(),
+                "items": items,
             }),
-    )
+        );
+    }
+    print_lines(selected.map(|(path, raw)| match (&base, output) {
+        (Some((cwd, root)), _) => relpath::relative_path(cwd, &root.join(&path)),
+        (None, Output::Status) => format!("{}\t{path}", raw.as_deref().unwrap_or("")),
+        (None, _) => path,
+    }))
 }
 
 fn is_any(_: Option<&status::StatusLine>) -> bool {
@@ -1240,26 +1507,57 @@ fn is_proposed(line: Option<&status::StatusLine>) -> bool {
     line.is_some_and(|line| line.status == status::Status::Proposed)
 }
 
-fn list(output: Output) -> ExitCode {
-    print_adrs("list", output, None, is_any)
+fn list(output: Output, ai: bool) -> ExitCode {
+    print_adrs("list", output, None, ai, is_any)
 }
 
 /// 実装待ちのADRを、必要なら指定のディレクトリ以下から一覧する（ADR 0016、0025、0029）。
-fn unimplemented(output: Output, scope: Option<&str>) -> ExitCode {
-    print_adrs("unimplemented", output, scope, is_unimplemented)
+fn unimplemented(output: Output, scope: Option<&str>, ai: bool) -> ExitCode {
+    print_adrs("unimplemented", output, scope, ai, is_unimplemented)
 }
 
-fn proposed(output: Output) -> ExitCode {
-    print_adrs("proposed", output, None, is_proposed)
+fn proposed(output: Output, ai: bool) -> ExitCode {
+    print_adrs("proposed", output, None, ai, is_proposed)
 }
 
-/// `adr-guard check-numbers`：作業ツリーのADRの番号の重複を検査する（ADR 0018）。
-fn check_numbers() -> ExitCode {
+/// `adr-guard check-numbers`：作業ツリーのADRの番号の重複を検査する（ADR 0018、0037）。
+fn check_numbers(ai: bool) -> ExitCode {
     let Some((_, paths)) = adr_files() else {
-        eprintln!("check-numbers: ADRを列挙できませんでした");
-        return ExitCode::FAILURE;
+        return if ai {
+            ai::error("check-numbers", "ADRを列挙できませんでした")
+        } else {
+            eprintln!("check-numbers: ADRを列挙できませんでした");
+            ExitCode::FAILURE
+        };
     };
     let found = numbers::duplicates(&paths);
+    let advice_text = "adr-guard renumber で修復できます。";
+    if ai {
+        let ok = found.is_empty();
+        let duplicates: Vec<Value> = found
+            .iter()
+            .map(|d| {
+                json!({
+                    "dir": d.dir,
+                    "number": d.number,
+                    "files": d.files,
+                })
+            })
+            .collect();
+        return ai::respond_with(
+            "check-numbers",
+            ok,
+            json!({
+                "duplicates": duplicates,
+                "advice": (!ok).then_some(advice_text),
+            }),
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            },
+        );
+    }
     for duplicate in &found {
         eprintln!(
             "check-numbers: {}: ADR {} が重複しています: {}",
@@ -1271,7 +1569,7 @@ fn check_numbers() -> ExitCode {
     if found.is_empty() {
         return ExitCode::SUCCESS;
     }
-    eprintln!("adr-guard renumber で修復できます。");
+    eprintln!("{advice_text}");
     ExitCode::FAILURE
 }
 
@@ -1296,33 +1594,63 @@ fn added_at(root: &Path, path: &str) -> Option<i64> {
         .ok()
 }
 
-/// `adr-guard renumber [--dry-run]`：重複したADRの番号を振りなおす（ADR 0018）。
-fn renumber(dry_run: bool) -> ExitCode {
+/// `adr-guard renumber [--dry-run]`：重複したADRの番号を振りなおす（ADR 0018、0037）。
+fn renumber(dry_run: bool, ai: bool) -> ExitCode {
+    let fail_err = |message: String| -> ExitCode {
+        if ai {
+            ai::error("renumber", &message)
+        } else {
+            eprintln!("renumber: {message}");
+            ExitCode::FAILURE
+        }
+    };
     let Some((root, files)) = work_tree_files() else {
-        eprintln!("renumber: ADRを列挙できませんでした");
-        return ExitCode::FAILURE;
+        return fail_err("ADRを列挙できませんでした".to_owned());
     };
     let adrs = adr_paths(&files);
     let renames = numbers::plan(&adrs, |path| added_at(&root, path));
-    for rename in &renames {
-        eprintln!("{}: {} -> {}", rename.dir, rename.old_file, rename.new_file);
+    let renames_json = || -> Vec<Value> {
+        renames
+            .iter()
+            .map(|r| {
+                json!({
+                    "dir": r.dir,
+                    "old_file": r.old_file,
+                    "new_file": r.new_file,
+                })
+            })
+            .collect()
+    };
+    if !ai {
+        for rename in &renames {
+            eprintln!("{}: {} -> {}", rename.dir, rename.old_file, rename.new_file);
+        }
     }
     if renames.is_empty() || dry_run {
+        if ai {
+            return ai::ok(
+                "renumber",
+                json!({
+                    "dry_run": dry_run,
+                    "renames": renames_json(),
+                    "fixed_links": 0,
+                    "warnings": [],
+                }),
+            );
+        }
         return ExitCode::SUCCESS;
     }
 
     for rename in &renames {
         let old = root.join(rename.old_path());
         let Ok(content) = std::fs::read_to_string(&old) else {
-            eprintln!("renumber: 読めませんでした: {}", rename.old_path());
-            return ExitCode::FAILURE;
+            return fail_err(format!("読めませんでした: {}", rename.old_path()));
         };
         let content = numbers::rewrite_title(&content, &rename.old_number, &rename.new_number);
         if std::fs::write(root.join(rename.new_path()), content).is_err()
             || std::fs::remove_file(&old).is_err()
         {
-            eprintln!("renumber: 書きかえられませんでした: {}", rename.old_path());
-            return ExitCode::FAILURE;
+            return fail_err(format!("書きかえられませんでした: {}", rename.old_path()));
         }
     }
 
@@ -1331,6 +1659,7 @@ fn renumber(dry_run: bool) -> ExitCode {
         .iter()
         .filter(|path| path.ends_with(".md") && !is_record_path(path) && !is_symlink(&root, path));
     let mut fixed = 0;
+    let mut warnings: Vec<Value> = Vec::new();
     for path in docs {
         let path = renames
             .iter()
@@ -1342,8 +1671,7 @@ fn renumber(dry_run: bool) -> ExitCode {
         let (rewritten, count) = numbers::rewrite_links(&path, &content, &renames);
         if count > 0 {
             if std::fs::write(root.join(&path), &rewritten).is_err() {
-                eprintln!("renumber: 書きかえられませんでした: {path}");
-                return ExitCode::FAILURE;
+                return fail_err(format!("書きかえられませんでした: {path}"));
             }
             fixed += count;
         }
@@ -1358,32 +1686,75 @@ fn renumber(dry_run: bool) -> ExitCode {
                 .iter()
                 .any(|rename| rename.old_number == number && candidates.contains(&rename.dir));
             if ambiguous {
-                eprintln!(
-                    "{path}:{line}: ADR {number} はどちらのADRを指すか分からないため、直していません"
-                );
+                let message =
+                    format!("ADR {number} はどちらのADRを指すか分からないため、直していません");
+                if ai {
+                    warnings.push(json!({
+                        "path": path,
+                        "line": line,
+                        "number": number,
+                        "message": message,
+                    }));
+                } else {
+                    eprintln!("{path}:{line}: {message}");
+                }
             }
         }
+    }
+    if ai {
+        return ai::ok(
+            "renumber",
+            json!({
+                "dry_run": dry_run,
+                "renames": renames_json(),
+                "fixed_links": fixed,
+                "warnings": warnings,
+            }),
+        );
     }
     eprintln!("{fixed}件の参照を直しました");
     ExitCode::SUCCESS
 }
 
-/// `adr-guard check-status`：作業ツリーのすべてのADRのステータスの行の数を検査する（ADR 0012）。
-fn check_status() -> ExitCode {
+/// `adr-guard check-status`：作業ツリーのすべてのADRのステータスの行の数を検査する（ADR 0012、0037）。
+fn check_status(ai: bool) -> ExitCode {
     let Some((root, paths)) = adr_files() else {
-        eprintln!("check-status: ADRを列挙できませんでした");
-        return ExitCode::FAILURE;
+        return if ai {
+            ai::error("check-status", "ADRを列挙できませんでした")
+        } else {
+            eprintln!("check-status: ADRを列挙できませんでした");
+            ExitCode::FAILURE
+        };
     };
-    let violations: Vec<String> = paths
+    let violations: Vec<(String, String)> = paths
         .iter()
         .flat_map(|path| {
             let content = std::fs::read(root.join(path))
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .unwrap_or_default();
             status::count_violations(path, &content)
+                .into_iter()
+                .map(|message| (path.clone(), message))
         })
         .collect();
-    for violation in &violations {
+    if ai {
+        let ok = violations.is_empty();
+        let list: Vec<Value> = violations
+            .iter()
+            .map(|(path, message)| json!({ "path": path, "message": message }))
+            .collect();
+        return ai::respond_with(
+            "check-status",
+            ok,
+            json!({ "violations": list }),
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            },
+        );
+    }
+    for (_, violation) in &violations {
         eprintln!("check-status: {violation}");
     }
     if violations.is_empty() {
@@ -1453,18 +1824,56 @@ fn simulate(tool: &str, input: &Value, current: &str) -> Option<String> {
     }
 }
 
-fn claude_hook(allow: Allow) -> ExitCode {
-    let mut stdin = String::new();
-    if std::io::stdin().read_to_string(&mut stdin).is_err() {
+fn hook_respond(command: &str, violations: Vec<Violation>, ai: bool) -> ExitCode {
+    if ai {
+        if violations.is_empty() {
+            return ai::ok(
+                command,
+                json!({
+                    "decision": "allow",
+                    "violations": [],
+                    "advice": [],
+                }),
+            );
+        }
+        let advice = hook_advice_lines(&violations);
+        let list: Vec<Value> = violations.iter().map(Violation::to_json).collect();
+        return ai::respond_with(
+            command,
+            false,
+            json!({
+                "decision": "deny",
+                "violations": list,
+                "advice": advice,
+            }),
+            ExitCode::from(2),
+        );
+    }
+    if violations.is_empty() {
         return ExitCode::SUCCESS;
     }
+    let advice = hook_advice_lines(&violations);
+    let text: Vec<&str> = violations
+        .iter()
+        .map(|v| v.message.as_str())
+        .chain(advice)
+        .collect();
+    eprintln!("{}", text.join("\n"));
+    ExitCode::from(2)
+}
+
+fn claude_hook_violations(allow: Allow) -> Vec<Violation> {
+    let mut stdin = String::new();
+    if std::io::stdin().read_to_string(&mut stdin).is_err() {
+        return Vec::new();
+    }
     let Ok(payload) = serde_json::from_str::<Value>(&stdin) else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
     let tool = payload["tool_name"].as_str().unwrap_or_default();
     let input = &payload["tool_input"];
     let Some(file_path) = input["file_path"].as_str() else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
 
     let project_dir = std::env::var_os("CLAUDE_PROJECT_DIR")
@@ -1473,23 +1882,23 @@ fn claude_hook(allow: Allow) -> ExitCode {
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default();
     let Some(top) = git(&["rev-parse", "--show-toplevel"], &project_dir) else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
     let root = resolve(Path::new(String::from_utf8_lossy(&top).trim()));
 
     let abs_path = resolve(&project_dir.join(file_path));
     let Ok(rel_path) = abs_path.strip_prefix(&root) else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
     let rel_path = rel_path.to_string_lossy();
     let record = is_record_path(&rel_path);
     if !is_adr_path(&rel_path) && !record {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     }
 
     let Some(committed) = git(&["show", &format!("HEAD:{rel_path}")], &root) else {
         // 未コミットのADRと記録は自由に編集できる
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
 
     let current = std::fs::read_to_string(&abs_path).unwrap_or_default();
@@ -1501,15 +1910,18 @@ fn claude_hook(allow: Allow) -> ExitCode {
         (None, _) => false,
     };
     if allowed {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     }
-    let (message, advice) = if record {
-        (record_change_violation(&rel_path), RECORD_ADVICE)
+    let message = if record {
+        record_change_violation(&rel_path)
     } else {
-        (change_violation(&rel_path, allow), ADVICE)
+        change_violation(&rel_path, allow)
     };
-    eprintln!("{message}\n{advice}");
-    ExitCode::from(2)
+    vec![Violation { record, message }]
+}
+
+fn claude_hook(allow: Allow, ai: bool) -> ExitCode {
+    hook_respond("claude-hook", claude_hook_violations(allow), ai)
 }
 
 /// コミット済みのADRか記録のHEADの内容と、記録かどうか。対象外ならNone（ADR 0021）。
@@ -1538,22 +1950,20 @@ fn committed(root: &Path, base: &Path, path: &str) -> Option<Committed> {
     })
 }
 
-/// パッチの1つのハンクの違反（メッセージと、記録かどうか）。
-fn hunk_violations(
-    hunk: &patch::Hunk,
-    root: &Path,
-    base: &Path,
-    allow: Allow,
-) -> Vec<(String, bool)> {
+/// パッチの1つのハンクの違反。
+fn hunk_violations(hunk: &patch::Hunk, root: &Path, base: &Path, allow: Allow) -> Vec<Violation> {
     let find = |path: &str| committed(root, base, path);
-    let removal = |c: Committed| (removal_violation(&c.rel_path, c.record), c.record);
-    let change = |c: &Committed| {
-        let message = if c.record {
+    let removal = |c: Committed| Violation {
+        message: removal_violation(&c.rel_path, c.record),
+        record: c.record,
+    };
+    let change = |c: &Committed| Violation {
+        message: if c.record {
             record_change_violation(&c.rel_path)
         } else {
             change_violation(&c.rel_path, allow)
-        };
-        (message, c.record)
+        },
+        record: c.record,
     };
     match hunk {
         patch::Hunk::Add { path, contents } => find(path)
@@ -1599,57 +2009,44 @@ fn hunk_violations(
     }
 }
 
-/// Codex の PreToolUse hook（ADR 0021）。`apply_patch` と、パッチを含む `Bash` を検査する。
-fn codex_hook(allow: Allow) -> ExitCode {
+fn codex_hook_violations(allow: Allow) -> Vec<Violation> {
     let mut stdin = String::new();
     if std::io::stdin().read_to_string(&mut stdin).is_err() {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     }
     let Ok(payload) = serde_json::from_str::<Value>(&stdin) else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
     if !matches!(payload["tool_name"].as_str(), Some("apply_patch" | "Bash")) {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     }
     let Some(hunks) = payload["tool_input"]["command"]
         .as_str()
         .and_then(patch::parse)
     else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
     let Some(base) = payload["cwd"]
         .as_str()
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
     else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
     let Some(top) = git(&["rev-parse", "--show-toplevel"], &base) else {
-        return ExitCode::SUCCESS;
+        return Vec::new();
     };
     let root = resolve(Path::new(String::from_utf8_lossy(&top).trim()));
 
-    let violations: Vec<(String, bool)> = hunks
+    hunks
         .iter()
         .flat_map(|hunk| hunk_violations(hunk, &root, &base, allow))
-        .collect();
-    if violations.is_empty() {
-        return ExitCode::SUCCESS;
-    }
-    let messages = violations.iter().map(|(message, _)| message.as_str());
-    let advice = [
-        violations
-            .iter()
-            .any(|(_, record)| !record)
-            .then_some(ADVICE),
-        violations
-            .iter()
-            .any(|(_, record)| *record)
-            .then_some(RECORD_ADVICE),
-    ];
-    let text: Vec<&str> = messages.chain(advice.into_iter().flatten()).collect();
-    eprintln!("{}", text.join("\n"));
-    ExitCode::from(2)
+        .collect()
+}
+
+/// Codex の PreToolUse hook（ADR 0021、0037）。`apply_patch` と、パッチを含む `Bash` を検査する。
+fn codex_hook(allow: Allow, ai: bool) -> ExitCode {
+    hook_respond("codex-hook", codex_hook_violations(allow), ai)
 }
 
 #[cfg(test)]

@@ -68,11 +68,12 @@
 ### サブコマンド
 
 - オプションは、サブコマンドの後ろならどの位置に置いてもよい。同じオプションを2回付けた場合や、受け付けないオプションを付けた場合は引数の誤りとする。
-- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber]|claude-hook [--allow-status]|codex-hook [--allow-status]|check-range [--allow-status] [--allow-links] [--allow-renumber] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] <path>|context <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]]|links [--fix [--include-committed]] [--commits]|check-status|check-numbers|renumber [--dry-run]|--version|--help>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合や、`list`、`proposed`、`unimplemented` に受け付けない引数が付いた場合（`--dir`、`--depth` を `--recursive` なしで付けた、`--scope` と `--recursive` を一緒に付けた、値を取るオプションの値が無いか `--` で始まる、`--depth` の値が0以上の整数でない、同じオプションが二つ以上ある、`--paths` と `--status` を一緒に付けたを含む。[ADR 0033](adr/0033-list-adrs-across-repositories.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)）も同じ。
-- `adr-guard --version`、`adr-guard -V`（[ADR 0003](adr/0003-version-and-help-options.md)）
-  - `adr-guard <Cargo.toml の version>` の1行を標準出力に表示し、終了コード0で終わる。
-- `adr-guard --help`、`adr-guard -h`（[ADR 0003](adr/0003-version-and-help-options.md)）
-  - 1行目に `--version` と同じ行、続けて概要と、各サブコマンドとオプションの説明を標準出力に表示し、終了コード0で終わる。
+- 引数が次のいずれでもなければ、使い方の1行（`usage: adr-guard <pre-commit [--allow-status] [--allow-links] [--allow-renumber] [--ai]|claude-hook [--allow-status] [--ai]|codex-hook [--allow-status] [--ai]|check-range [--allow-status] [--allow-links] [--allow-renumber] [--ai] <base> <head>|trace [--reverse|--both] [--list|--graph] [--depth <N>] [--ai] <path>|context [--ai] <path>|list [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|proposed [--status|--paths] [--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|unimplemented [--status|--paths] [--scope <ディレクトリ>|--recursive [--dir <ディレクトリ>] [--depth <N>]] [--ai]|links [--fix [--include-committed]] [--commits] [--ai]|check-status [--ai]|check-numbers [--ai]|renumber [--dry-run] [--ai]|--version [--ai]|--help [--human|--ai]>`）を標準エラーに表示して終了コード64で終わる。`--version`、`--help` に余分な引数が付いた場合、`--help` に `--human` と `--ai` を同時に付けた場合、ほかのサブコマンドに `--human` を付けた場合、同じオプションを2回以上付けた場合、`list`、`proposed`、`unimplemented` に受け付けない引数が付いた場合（`--dir`、`--depth` を `--recursive` なしで付けた、`--scope` と `--recursive` を一緒に付けた、値を取るオプションの値が無いか `--` で始まる、`--depth` の値が0以上の整数でない、`--paths` と `--status` を一緒に付けたを含む。[ADR 0033](adr/0033-list-adrs-across-repositories.md)、[ADR 0035](adr/0035-paths-relative-to-current-directory.md)、[ADR 0037](adr/0037-ai-json-output-and-help-format.md)）も同じ。
+- `adr-guard --version [--ai]`、`adr-guard -V [--ai]`（[ADR 0003](adr/0003-version-and-help-options.md)、[0037](adr/0037-ai-json-output-and-help-format.md)）
+  - `adr-guard <Cargo.toml の version>` の1行を標準出力に表示し、終了コード0で終わる。`--ai` を付けたときは `name` と `version` を持つ JSON を返す。
+- `adr-guard --help [--human|--ai]`、`adr-guard -h [--human|--ai]`（[ADR 0003](adr/0003-version-and-help-options.md)、[0037](adr/0037-ai-json-output-and-help-format.md)）
+  - 省略時と `--human` 指定時は同じ人間向けヘルプ（1行目に `--version` と同じ行、続けて概要と、各サブコマンドとオプションの説明）を標準出力に表示し、終了コード0で終わる。
+  - `--ai` 指定時は `name`、`version`、`summary`、`concepts`、`exit_codes`、`subcommands`（全15コマンドの `name`、`aliases`、`usage`、`description`、`options`、`positionals`、`exit_codes`）を含む JSON を標準出力に出力し、標準エラーを空にして終了コード0で終わる。
   - サブコマンドごとのヘルプ（`adr-guard pre-commit --help` など）はない。
 - `adr-guard pre-commit [--allow-status] [--allow-links]`
   - ステージされたADRの変更のうち、HEADに存在するファイルについて、HEADとインデックスの内容を比較する。HEADがない（初回コミット）なら、追加したADRを空のツリーと比較する。
@@ -158,6 +159,13 @@
   - 対象は、`git ls-files --cached --others --exclude-standard` で列挙される（追跡されているか、追跡されていないが無視もされていない）ファイルのうち、ADRのディレクトリ以下にあって拡張子が `.md` で、作業ツリーに存在するもの。未コミットのADRも含む。
   - パスはリポジトリのルートからの相対パスで、昇順に並べる。どのディレクトリで実行しても同じ出力になる。
   - 該当が無ければ何も出力せずに終了コード0、gitのリポジトリの外などファイルを列挙できなければ終了コード1で終わる。
+- `--ai` オプション（全サブコマンド共通。[ADR 0037](adr/0037-ai-json-output-and-help-format.md)）
+  - 全サブコマンド（`--version` と `--help` を含む）に `--ai` を付けられる。引数の誤り（終了コード64）を除き、成功（0）、違反または失敗（1）、hook 拒否（2）のいずれでも、標準出力に単一の妥当な JSON オブジェクトを1行（末尾 LF）で出力し、標準エラーを空にする。
+  - すべての JSON オブジェクトはトップレベルに `schema_version`（`1`）、`command`、`ok`（真偽値）を持つ。前提エラーや途中の読み書き失敗で結果データを組めない場合は `error` 文字列のみを添えて終了コード1で終わる。
+  - `list`、`proposed`、`unimplemented` は `recursive`、`mode`（`"plain"`、`"status"`、`"paths"`）、`items` を持ち、`--recursive` 時は `errors` を加える（`errors` が1件以上あれば `ok` は `false` で終了コード1）。`--status` の `status` は、ステータス行がちょうど1つなければ `null` にする。
+  - `trace` は `direction`、`format`、`depth`、`root` と、`--list` 時は `edges`、`--graph` 時は `tree` を持つ。`context` は `root`、`adrs`、`edges` を持つ。どちらも文字列値を TSV 用にエスケープせず生の値を入れる。
+  - `links` は `fix`、`include_committed`、`commits`、`fixed_files`、`findings`、`advice` を持つ。`check-status` は `violations` を持ち、`check-numbers` は `duplicates` と `advice` を持つ。`renumber` は `dry_run`、`renames`、`fixed_links`、`warnings` を持つ。
+  - `pre-commit` は `allowed_by_env`、`adr_violations`、`link_findings`、`status_findings`、`advice` を持つ。`check-range` は `range`、`checked_commits`、`commits`、`advice` を持つ。`claude-hook` と `codex-hook` は `decision`（`"allow"` または `"deny"`）、`violations`、`advice` を持つ。
 
 ### 配布
 
